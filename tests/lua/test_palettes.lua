@@ -1,0 +1,222 @@
+-- luajit test_palettes.lua [path/to/ias_solver.lua]
+-- Run the real registration, F9/F11, pose and cleanup paths against synthetic
+-- components. Palette 2 loads first and deliberately omits global bone 3.
+local function yes() return true end
+local function noop() end
+local function pass(_,x) return x end
+local function key(i) return ('j%03d'):format(i) end
+local f=assert(io.open('runtime/main.lua','rb'))
+local code=f:read('*a')
+f:close()
+
+local function run(multi,bad,physics)
+    local data={directory='IAS01',bones={},units={},profiles={},chosen={a='a',b='b'}}
+    local poses,srcIndex,ids={},{},{}
+    local function bone(name,parent,x,z,source)
+        local i=#data.bones+1
+        data.bones[i]={name=name,parent=parent,p={x,0,z},q={0,0,0,1}}
+        ids[name]=i
+        if source then
+            poses[i]={Translation={X=x,Y=0,Z=z},Rotation={X=0,Y=0,Z=0,W=1}}
+            srcIndex[source]=i
+        end
+        return i
+    end
+    bone('root',0,0,0,'root')
+    bone('hips',1,0,80,'pelvis')
+    bone('skirt',2,4,52)
+    bone('head',2,0,165,'head')
+    for _,side in ipairs({'l','r'}) do
+        local d=side=='l' and -1 or 1
+        local clavicle=bone(side..'_clavicle',2,d*10,130,'clavicle_'..side)
+        local arm=bone(side..'_shoulder',clavicle,d*20,130,'upperarm_'..side)
+        local elbow=bone(side..'_elbow',arm,d*40,129,'lowerarm_'..side)
+        bone(side..'_hand',elbow,d*60,130,'hand_'..side)
+        local thigh=bone(side..'_thigh',2,d*10,80,'thigh_'..side)
+        local knee=bone(side..'_knee',thigh,d*10,40,'calf_'..side)
+        bone(side..'_foot',knee,d*10,0,'foot_'..side)
+    end
+    if multi then
+        for i=19,245 do bone('extra_'..i,2,i,50) end
+        local p1,p2={},{}
+        for i=1,245 do
+            if i<=239 then p1[#p1+1]=i end
+            if i~=3 and (i<=18 or i>239) then p2[#p2+1]=i end
+        end
+        data.palettes={p1,p2}
+    end
+    data.render_count=#data.bones
+    bone('physics_only',2,13,50)
+    for _,name in ipairs({'a','b','c','d'}) do
+        data.units[name]={directory=name,palette=multi and (name<'c' and 2 or 1) or nil}
+    end
+    data.units.extra={directory='extra',palette=multi and 1 or nil}
+    data.followers={c={'extra'}}
+    data.shared_meshes={alias='b'}
+    data.units.a.slots={{'base','normal','packed'},
+        {'base','normal','mask',{kind='masked',mask='cutout',emission='glow',strength=3}},
+        {'base','normal','mask',{kind='glass',opacity=.6}},
+        {'base','normal','mask',{kind='flow',noise='noise',speed={.03,.2},speed2={0,.1},
+            tint={1,1,1},tint2={1,.5,1},opacity=.4}}}
+    local applied={}
+    data.options={{id='part',options={
+        {id='initial',routes={a='a',b='b'}},
+        {id='alternate',routes={a='c',b='d'}},
+        {id='combined',routes={a='alias',b='d'}}
+    }}}
+    local read,send
+    local ui={refresh=noop,visible=function() return read~=nil end,recover=noop,tick=noop,
+        open=function(_,_,_,m,d) read,send=m,d end,close=function() read,send=nil,nil end}
+    if physics then
+        data.scale=1
+        local j={{1},.1,.2,-1,0,.01,{}}
+        local tip={{2},.1,.2,-1,0,.01,{}}
+        data.profiles={{ids={{1,2},{2,3}},definition={count=2,rules={},sources={1},
+            cols={},localBones={{2,1,{-.04,0,-.28},{0,0,0,1},false,'skirt'}},
+            chains={{force={0,0,0},j={j,tip}}}}}}
+        srcIndex.None=1
+    end
+    local now,keys,objects,logs,callback=1,{},{},{}
+    local source={IsValid=yes,GetFullName=function() return 'source' end,
+        GetNumBones=function() return #data.bones end,
+        GetBoneIndex=function(_,name) return srcIndex[name] or -1 end,
+        GetParentBone=function() return {ToString=function() return 'None' end} end,
+        GetRefPoseTransform=function(_,i) return poses[i] end,
+        GetSocketTransform=function(_,name) return poses[srcIndex[name]] end}
+    local pawn={IsValid=yes,IsA=yes,GetAddress=function() return 1 end,
+        GetMainMesh=function() return source end,GetHeadMesh=noop,
+        K2_GetComponentsByClass=function() return {} end}
+    function pawn:AddComponentByClass()
+        local i=#objects+1
+        local obj={count=0,validated=0,writes={},reads={},
+            IsValid=function(self) return not self.destroyed end,
+            GetAddress=function() return i+2 end, SetCollisionEnabled=noop,
+            K2_AttachToComponent=yes,K2_DestroyComponent=function(self) self.destroyed=true end,
+            SetVisibility=function(self,v) self.visible=v end,
+            SetSkinnedAssetAndUpdate=noop,
+            SetLeaderPoseComponent=function(self,leader) self.leader=leader end}
+        function obj:CreateDynamicMaterialInstance(i,parent)
+            local values={}
+            applied[i]=values
+            local function save(_,k,v) values[k]=v end
+            return {IsValid=yes,SetScalarParameterValue=save,
+                    SetVectorParameterValue=save,SetTextureParameterValue=save}
+        end
+        function obj:GetBoneIndex(name)
+            self.validated=self.validated+1
+            local n=tonumber(name:match('^j(%d%d%d)$'))
+            assert(n and n>0 and n<=239)
+            if bad and i==3 and n==3 then return -1 end
+            return n
+        end
+        function obj:SetBoneTransformByName(name,tr,space)
+            assert(not self.leader and space==1)
+            local p=tr.Translation
+            self.writes[name]={X=p.X,Y=p.Y,Z=p.Z,W=tr.Rotation.W}
+            self.count=self.count+1
+        end
+        function obj:GetBoneLocationByName(name,space)
+            assert((i==1 or physics and not self.leader) and space==1)
+            self.reads[#self.reads+1]=name
+            return assert(self.writes[name])
+        end
+        objects[i]=obj
+        return obj
+    end
+    local pc={IsValid=yes,Pawn=pawn}
+    local system={MakeSoftObjectPath=pass,Conv_SoftObjPathToSoftObjRef=pass,
+        LoadAsset_Blocking=function() return {IsValid=yes} end,GetTimeSeconds=function() return now end}
+    local env=setmetatable({
+        FName=function(s) return s end, StaticFindObject=function() return system end,
+        Key=setmetatable({},{__index=function(_,k) return k end}),
+        RegisterKeyBind=function(k,fn) keys[k]=fn end,
+        ExecuteInGameThread=function(fn) fn() end,LoopAsync=noop,
+        LoopInGameThreadAfterFrames=function(_,fn) callback=fn end,
+        ModRef={GetSharedVariable=noop,SetSharedVariable=noop},
+        print=function(msg) logs[#logs+1]=msg end,
+        require=function(name)
+            if name=='UEHelpers' then return {GetPlayerController=function() return pc end} end
+            if name=='ias_window' then return ui end
+            if name=='ias_solver' then return physics end
+            if name=='avatar' then return data end
+            error(name)
+        end,
+    },{__index=_G})
+    setfenv(assert(loadstring(code,'@Z:/Mods/IASPal/Scripts/main.lua')),env)()
+    keys.F9()
+    local a,b=objects[1],objects[2]
+    local size=multi and #data.palettes[2] or data.render_count
+    assert(a and not a.destroyed and a.visible and b.visible,table.concat(logs))
+    assert(applied[0]['Base Texture'] and applied[1]['Opacity_Mask'])
+    assert(applied[1]['Emisssive_intensity']==3 and applied[2]['Jewel Opacity']==.6)
+    assert(applied[3]['ScrollingV_MainTex']==.2 and applied[3]['ScrollingU_NoiseTex']==0)
+    assert(b.leader==a and b.count==0 and a.validated==size and a.count==size)
+    assert(a.reads[1]==key(ids.l_hand-(multi and 1 or 0)))
+    assert(a.reads[2]==key(multi and 3 or 4) and a.reads[3]==key(ids.l_foot-(multi and 1 or 0)))
+    assert(a.writes[key(size)].X==(multi and 245 or 10))
+    local function frame()
+        now=now+1/60
+        callback()
+    end
+    frame()
+    assert(a.count==size,'unchanged bones should not be rewritten')
+    if physics then
+        keys.F4()
+        assert(read().sim and read().physics and read().inertia==65,table.concat(logs))
+        for _,v in ipairs({40,100,65}) do
+            send('inertia');frame();assert(read().inertia==v and read().physics)
+        end
+        for _,v in ipairs({0,25,85,100,40}) do
+            send({'inertiaSet',v})
+            frame()
+            assert(read().inertia==v and read().physics,table.concat(logs))
+        end
+        keys.F5();frame();assert(not read().physics)
+        keys.F5();frame();assert(read().physics and read().inertia==40)
+        keys.F9();frame();assert(not read().sim)
+        keys.F9();frame();assert(read().sim and read().inertia==40 and read().physics)
+        keys.F4();keys.F9()
+        assert(not table.concat(logs):find('Physics disabled'),table.concat(logs))
+        print('PASS F4 inertia, F5 toggle, selection survives re-equip')
+        return
+    end
+    keys.F11() -- first use of palette 1 with no change in the world clock
+    local c,d=objects[3],objects[4]
+    if bad then
+        assert(table.concat(logs):find('wrong palette 1 template index 3',1,true))
+        assert(a.destroyed and b.destroyed and c.destroyed)
+        return
+    end
+    assert(not a.visible and not b.visible and c.visible and d.visible,table.concat(logs))
+    assert(objects[5].visible)
+    if multi then
+        assert(not c.leader and d.leader==c and d.count==0)
+        assert(a.count==size*2 and c.validated==239 and c.count==239)
+        assert(c.writes.j003.X==4 and c.writes.j239.X==239)
+        assert(a.writes.j003.Z==c.writes.j004.Z and c.writes.j004.Z==165)
+    else
+        assert(c.leader==a and d.leader==a and c.count==0 and d.count==0)
+    end
+    keys.F11()
+    frame()
+    assert(not a.visible and b.visible and not c.visible and d.visible)
+    assert(#objects==5,'a shared mesh must use the existing component')
+    assert(not objects[5].visible)
+    local beforeA,beforeC=a.count,c.count
+    poses[4].Rotation={X=0,Y=0,Z=.6,W=.8}
+    frame()
+    assert(a.count==beforeA+1 and c.count==beforeC+(multi and 1 or 0))
+    assert(math.abs(a.writes[key(multi and 3 or 4)].W-.8)<1e-6)
+    if multi then assert(a.writes.j003.W==c.writes.j004.W) end
+    for _=1,60 do frame() end
+    assert(#a.reads==6 and b.count==0 and d.count==0,table.concat(logs))
+    assert(not table.concat(logs):find('Stopped:'),table.concat(logs))
+    if multi then c.destroyed=true frame() else keys.F9() end
+    for _,obj in ipairs(objects) do assert(obj.destroyed,'unreleased mesh') end
+end
+
+run(false,false)
+run(true,false)
+run(true,true)
+if arg[1] then run(false,false,dofile(arg[1])) end
+print('PASS: legacy, helper bones, 245 bone rig, lazy leaders, shared writes, local readback, invalid index cleanup')

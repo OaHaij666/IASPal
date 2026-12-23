@@ -1,0 +1,7 @@
+{
+  "FileVersion": 3,
+  "EngineAssociation": "5.1",
+  "Plugins": [
+    { "Name": "PythonScriptPlugin", "Enabled": true }
+  ]
+}

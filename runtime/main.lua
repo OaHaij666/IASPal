@@ -1,0 +1,1079 @@
+-- Single-player IAS avatar runtime. The generated profile contains data only.
+local helpers=require('UEHelpers')
+local function log(s) print("[IASPal] "..s.."\n") end
+local function valid(o) return o and o:IsValid() end
+-- Resolve relative registration entries against the manager's script, even
+-- when Proton starts in the game root. Load each descriptor once per session.
+local modsRoot=debug.getinfo(1,'S').source:gsub('\\','/'):match('^@(.*/)[^/]+/Scripts/main%.lua$')
+local skins,skinIndex,avatar,solver={},1
+local lastRegistry,descriptors=nil,{}
+local function skinName(data)
+    return data.skin and data.skin.name or data.directory
+end
+local function selectSkin(index)
+    skinIndex=index
+    avatar=skins[index]
+    solver=avatar and #(avatar.profiles or {})>0 and require('ias_solver') or nil
+end
+local function refreshSkins()
+    local shared=ModRef:GetSharedVariable('IASPalSkinPaths')
+    if type(shared)~='string' then shared='' end
+    if lastRegistry==shared then return end
+    local found,seen={},{}
+    local function add(data)
+        if type(data)=='table' and data.directory and not seen[data.directory] then
+            seen[data.directory]=true
+            found[#found+1]=data
+        end
+    end
+    for entry in shared:gmatch('[^|]+') do
+        local folder=entry:match('^Mods/(IASPal_IAS%x+)/Scripts/avatar%.lua$')
+        if folder and modsRoot then
+            local path=modsRoot..folder..'/Scripts/avatar.lua'
+            if not descriptors[path] then
+                local ok,data=pcall(dofile,path)
+                if ok then descriptors[path]=data else log('Skin load failed '..tostring(data)) end
+            end
+            add(descriptors[path])
+        end
+    end
+    -- Legacy builds installed a single avatar next to this script.
+    if shared=='' and modsRoot then
+        local ok,data=pcall(require,'avatar')
+        if ok then add(data) end
+    end
+    table.sort(found,function(a,b)
+        if skinName(a)==skinName(b) then return a.directory<b.directory end
+        return skinName(a)<skinName(b)
+    end)
+    local current=avatar and avatar.directory
+    skins=found
+    local index=1
+    for i,data in ipairs(skins) do
+        if data.directory==current then index=i end
+    end
+    selectSkin(index)
+    lastRegistry=shared
+    log(('Skin catalog %d'):format(#skins))
+end
+local function asset(path)
+    local sys = StaticFindObject("/Script/Engine.Default__KismetSystemLibrary")
+    local ref = sys:Conv_SoftObjPathToSoftObjRef(sys:MakeSoftObjectPath(path))
+    return sys:LoadAsset_Blocking(ref)
+end
+local function v(x,y,z) return {X=x,Y=y,Z=z} end
+local function add(a,b) return v(a.X+b.X,a.Y+b.Y,a.Z+b.Z) end
+local function sub(a,b) return v(a.X-b.X,a.Y-b.Y,a.Z-b.Z) end
+local function q(x,y,z,w) return {X=x,Y=y,Z=z,W=w} end
+local function qnorm(a)
+    local n=math.sqrt(a.X*a.X+a.Y*a.Y+a.Z*a.Z+a.W*a.W)
+    if n<1e-8 then return q(0,0,0,1) end
+    return q(a.X/n,a.Y/n,a.Z/n,a.W/n)
+end
+local function inv(a) return q(-a.X,-a.Y,-a.Z,a.W) end
+-- Copy the fields of a reflected UE quaternion once. The output can alias an
+-- input, which allows the pose and physics paths to reuse their work buffers.
+local function product(out,a,b)
+    local i,j,k,w=a.X,a.Y,a.Z,a.W
+    local x,y,z,t=b.X,b.Y,b.Z,b.W
+    local u,h,l,m=w*x+i*t+j*z-k*y,w*y-i*z+j*t+k*x,w*z+i*y-j*x+k*t,w*t-i*x-j*y-k*z
+    local n=math.sqrt(u*u+h*h+l*l+m*m)
+    if n<1e-8 then
+        out.X,out.Y,out.Z,out.W=0,0,0,1
+    else
+        out.X,out.Y,out.Z,out.W=u/n,h/n,l/n,m/n
+    end
+    return out
+end
+local function mul(a,b) return product({},a,b) end
+local function zeroVector() return v(0,0,0) end
+local function composePoint(out,origin,r,p)
+    local x,y,z,w=r.X,r.Y,r.Z,r.W
+    local a,b,c=p.X,p.Y,p.Z
+    local i,j,k=2*(y*c-z*b),2*(z*a-x*c),2*(x*b-y*a)
+    out.X=origin.X+(a+w*i+y*k-z*j)
+    out.Y=origin.Y+(b+w*j+z*i-x*k)
+    out.Z=origin.Z+(c+w*k+x*j-y*i)
+    return out
+end
+local zeroOrigin=zeroVector()
+local function rotate(r,p) return composePoint({},zeroOrigin,r,p) end
+local function transform(p,r) return {Translation=p,Rotation=r,Scale3D=v(1,1,1)} end
+local function identity() return transform(v(0,0,0),q(0,0,0,1)) end
+local function xyz(p) return ("%.1f,%.1f,%.1f"):format(p.X,p.Y,p.Z) end
+local function rest(mesh, name, cache)
+    if cache[name] then return cache[name] end
+    local key=FName(name)
+    local index=mesh:GetBoneIndex(key)
+    assert(index>=0,"Missing bone "..name)
+    local t=mesh:GetRefPoseTransform(index)
+    local pos,rot=t.Translation,t.Rotation
+    local parent=mesh:GetParentBone(key):ToString()
+    local base=parent=="None" and identity() or rest(mesh,parent,cache)
+    local p=add(base.Translation,rotate(base.Rotation,pos))
+    local r=mul(base.Rotation,rot)
+    cache[name]=transform(p,r)
+    return cache[name]
+end
+
+local compensate=true
+local function dot(a,b) return a.X*b.X+a.Y*b.Y+a.Z*b.Z end
+local function length(a) return math.sqrt(dot(a,a)) end
+local function scale(a,s) return v(a.X*s,a.Y*s,a.Z*s) end
+local function cross(a,b) return v(a.Y*b.Z-a.Z*b.Y,a.Z*b.X-a.X*b.Z,a.X*b.Y-a.Y*b.X) end
+local function clamp(x,lo,hi) return math.max(lo,math.min(hi,x)) end
+local function unit(a)
+    local d=length(a)
+    if d>1e-6 then return scale(a,1/d) end
+end
+local function perpendicular(a,n) return sub(a,scale(n,dot(a,n))) end
+
+-- Build a stable hand frame from the palm and three finger roots.  The frame
+-- uses X across the palm, Y toward the middle finger and Z as the palm normal.
+-- This lets a target rig keep a weapon-facing palm even when its wrist and
+-- finger rest axes differ from Palworld's source skeleton.
+local function quatFromBasis(xaxis,yaxis,zaxis)
+    local m00,m01,m02=xaxis.X,yaxis.X,zaxis.X
+    local m10,m11,m12=xaxis.Y,yaxis.Y,zaxis.Y
+    local m20,m21,m22=xaxis.Z,yaxis.Z,zaxis.Z
+    local tr=m00+m11+m22
+    local x,y,z,w
+    if tr>0 then
+        local s=math.sqrt(tr+1)*2
+        w=.25*s; x=(m21-m12)/s; y=(m02-m20)/s; z=(m10-m01)/s
+    elseif m00>m11 and m00>m22 then
+        local s=math.sqrt(1+m00-m11-m22)*2
+        w=(m21-m12)/s; x=.25*s; y=(m01+m10)/s; z=(m02+m20)/s
+    elseif m11>m22 then
+        local s=math.sqrt(1-m00+m11-m22)*2
+        w=(m02-m20)/s; x=(m01+m10)/s; y=.25*s; z=(m12+m21)/s
+    else
+        local s=math.sqrt(1-m00-m11+m22)*2
+        w=(m10-m01)/s; x=(m02+m20)/s; y=(m12+m21)/s; z=.25*s
+    end
+    return qnorm(q(x,y,z,w))
+end
+
+local function handFrame(palm,middle,index,pinky)
+    if not palm or not middle or not index or not pinky then return nil end
+    local forward=unit(sub(middle,palm))
+    local across=unit(sub(pinky,index))
+    if not forward or not across then return nil end
+    local normal=unit(cross(across,forward))
+    if not normal then return nil end
+    across=unit(cross(forward,normal))
+    return quatFromBasis(across,forward,normal)
+end
+
+local function turn(a,b,limit)
+    local x,y=unit(a),unit(b)
+    if not x or not y then return q(0,0,0,1) end
+    local d=clamp(dot(x,y),-1,1)
+    if d>1-1e-12 then return q(0,0,0,1) end
+    local axis=unit(cross(x,y)) or unit(cross(x,math.abs(x.X)<0.8 and v(1,0,0) or v(0,1,0)))
+    local h=math.min(math.acos(d),limit or math.pi)*0.5
+    local p=scale(axis,math.sin(h))
+    return q(p.X,p.Y,p.Z,math.cos(h))
+end
+
+local function solve(chain,weight)
+    local a,b,c=chain[1],chain[2],chain[3]
+    local goal=c.live
+    local before=length(sub(goal,c.p))
+    if weight<=0 then return before,before end
+    local upper,lower=chain.upper,chain.lower
+    local far=upper+lower-0.001
+    local near=math.abs(upper-lower)+0.001
+    if far<=near then return before,before end
+    local target=add(c.p,scale(sub(goal,c.p),weight))
+    -- A bounded rotation of the clavicle buys reach without scaling either arm.
+    local shoulder=chain[4]
+    if shoulder and length(sub(target,a.p))>far then
+        local old,aim=sub(a.p,shoulder.p),sub(target,shoulder.p)
+        local u,w=length(old),length(aim)
+        if u*w>1e-6 then
+            local beta=math.acos(clamp(dot(old,aim)/(u*w),-1,1))
+            local required=math.acos(clamp((u*u+w*w-far*far)/(2*u*w),-1,1))
+            local delta=turn(old,aim,clamp(beta-required,0,math.rad(15)))
+            shoulder.r=mul(delta,shoulder.r)
+            a.p=add(shoulder.p,rotate(delta,old))
+            b.p=add(shoulder.p,rotate(delta,sub(b.p,shoulder.p)))
+            c.p=add(shoulder.p,rotate(delta,sub(c.p,shoulder.p)))
+            a.r,b.r=mul(delta,a.r),mul(delta,b.r)
+        end
+    end
+    local direction=sub(target,a.p)
+    local axis=unit(direction)
+    if not axis then return before,length(sub(goal,c.p)) end
+    local d=clamp(length(direction),near,far)
+    local along=(d*d+upper*upper-lower*lower)/(2*d)
+    local height=math.sqrt(math.max(0,upper*upper-along*along))
+    -- Transport the bend plane of the observed elbow/knee. Near extension use
+    -- the last stable direction, then a side-independent anatomical fallback.
+    local srcAxis=unit(sub(c.live,a.live))
+    local pole=srcAxis and perpendicular(sub(b.live,a.live),srcAxis)
+    if pole and length(pole)>0.6 then
+        pole=unit(perpendicular(rotate(turn(srcAxis,axis),pole),axis))
+    else
+        pole=nil
+    end
+    pole=pole or (chain.pole and unit(perpendicular(chain.pole,axis)))
+        or unit(perpendicular(v(0,shoulder and -1 or 1,0),axis))
+        or unit(perpendicular(v(1,0,0),axis))
+    chain.pole=pole
+    local k=add(a.p,add(scale(axis,along),scale(pole,height)))
+    local endPos=add(a.p,scale(axis,d))
+    local delta=turn(sub(b.p,a.p),sub(k,a.p))
+    local hinge=turn(rotate(delta,sub(c.p,b.p)),sub(endPos,k))
+    a.r=mul(delta,a.r)
+    b.r=mul(hinge,mul(delta,b.r))
+    -- Rebuild the positions using the target rig's original segment lengths.
+    b.p=add(a.p,rotate(a.r,b.offset))
+    c.p=add(b.p,rotate(b.r,c.offset))
+    return before,length(sub(goal,c.p))
+end
+
+local function adjust(s,dt)
+    local move=s.pawn.CharacterMovement
+    local grounded=valid(move) and move:IsMovingOnGround()
+    s.legWeight=clamp((s.legWeight or 0)+(grounded and dt/0.18 or -dt/0.14),0,1)
+    for i,chain in ipairs(s.chains) do
+        local weight=i<=2 and 1 or s.legWeight
+        local pre,post=solve(chain,compensate and weight or 0)
+        if weight>=0.999 then
+            local j=i<=2 and 1 or 2
+            local stats=s.stats[j]
+            stats.n=stats.n+1
+            stats.pre=stats.pre+pre
+            stats.post=stats.post+post
+        end
+    end
+end
+
+local zero=v(0,0,0)
+local one=q(0,0,0,1)
+local function blend(a,b,t)
+    local u=1-t
+    if a.X*b.X+a.Y*b.Y+a.Z*b.Z+a.W*b.W<0 then t=-t end
+    local x,y,z,w=u*a.X+t*b.X,u*a.Y+t*b.Y,u*a.Z+t*b.Z,u*a.W+t*b.W
+    local n=1/math.sqrt(x*x+y*y+z*z+w*w)
+    return q(x*n,y*n,z*n,w*n)
+end
+local map={root="root",boss="pelvis",hips="pelvis",spine1="spine_01",spine2="spine_02",
+           chest="spine_03",neck="neck_01",head="head"}
+for _,side in ipairs({"l","r"}) do
+    for name,src in pairs({clavicle="clavicle",shoulder="upperarm",elbow="lowerarm",hand="hand",
+        thigh="thigh",knee="calf",foot="foot",ball="ball"}) do
+        map[side.."_"..name]=src.."_"..side
+    end
+    for _,finger in ipairs({"thumb","index","middle","ring","pinky"}) do
+        for i=1,3 do map[side.."_"..finger.."_finger"..i]=finger.."_0"..i.."_"..side end
+    end
+end
+
+local function bind(s)
+    s.links,s.inputs,s.byName,s.chains={},{},{},{}
+    local cache={}
+    local n=s.byName
+    for i,row in ipairs(avatar.bones) do
+        local p,r=row.p,row.q
+        local b={name=row.name,parent=s.links[row.parent],
+                 ref=v(p[1],p[2],p[3]),bind=q(r[1],-r[2],-r[3],r[4]),correction=one}
+        if not avatar.palettes and i<=(avatar.render_count or #avatar.bones) then
+            b.key=FName(('j%03d'):format(i))
+            assert(s.target:GetBoneIndex(b.key)==i,'wrong template index '..i)
+        end
+        b.offset=sub(b.ref,b.parent and b.parent.ref or zero)
+        local source=map[b.name]
+        if source and s.source:GetBoneIndex(FName(source))>=0 then
+            if not s.inputs[source] then
+                local tr=rest(s.source,source,cache)
+                s.inputs[source]={key=FName(source),ref=tr.Translation,inv=inv(tr.Rotation)}
+            end
+            b.src=s.inputs[source]
+        end
+        n[b.name]=b
+        s.links[i]=b
+    end
+    -- Correct the difference between the IAS A pose and Pal's T pose, before IK.
+    for _,side in ipairs({'l_','r_'}) do
+        local function get(part) return n[side..part] end
+        for _,spec in ipairs({{'shoulder','elbow','hand','clavicle'},{'thigh','knee','foot'}}) do
+            local a,b,c,d=get(spec[1]),get(spec[2]),get(spec[3]),spec[4] and get(spec[4])
+            assert(a.src and b.src and c.src and b.parent==a and c.parent==b,'unsupported limb '..a.name)
+            a.correction=turn(b.offset,sub(b.src.ref,a.src.ref))
+            b.correction=turn(c.offset,sub(c.src.ref,b.src.ref))
+            if d then
+                -- Match both palm axes in the reference poses. Transfer the full
+                -- hand rotation each frame, without deriving twist from curled fingers.
+                local function palmFrame(source)
+                    local function point(bone)
+                        if source then return bone and bone.src and bone.src.ref end
+                        return bone and bone.ref
+                    end
+                    return handFrame(point(c),point(get('middle_finger1')),
+                            point(get('index_finger1')),point(get('pinky_finger1')))
+                end
+                local pal,ias=palmFrame(true),palmFrame(false)
+                c.correction=pal and ias and mul(pal,inv(ias)) or b.correction
+                for _,finger in ipairs(s.links) do
+                    if finger.name:sub(1,2)==side and finger.name:find('_finger',1,true) then
+                        finger.correction=c.correction
+                    end
+                end
+                local twist=get('hand_twist')
+                if twist then twist.twist=c end
+            end
+            s.chains[d and (side=='l_' and 1 or 2) or (side=='l_' and 3 or 4)]={a,b,c,d}
+        end
+    end
+    -- Solve only the paths to the IK endpoints before bending the limbs.
+    -- All other descendants can be evaluated once, after IK.
+    for _,chain in ipairs(s.chains) do
+        local b=chain[3]
+        while b and not b.beforeIK do
+            b.beforeIK=true
+            b=b.parent
+        end
+        for i=1,3 do chain[i].src.needPosition=true end
+        chain.upper,chain.lower=length(chain[2].offset),length(chain[3].offset)
+    end
+    s.pre,s.post,s.twists={},{},{}
+    for _,b in ipairs(s.links) do
+        if not b.parent or b.name=='boss' then
+            b.rootOffset=sub(b.ref,b.src.ref)
+            b.src.needPosition=true
+        end
+        b.pos,b.rot,b.final=zeroVector(),q(0,0,0,1),q(0,0,0,1)
+        b.transform=transform(b.pos,b.final)
+        b.sentP,b.sentR=zeroVector(),q(0,0,0,1)
+        b.localP,b.localR=zeroVector(),q(0,0,0,1)
+        local list=b.beforeIK and s.pre or s.post
+        list[#list+1]=b
+        if b.twist then s.twists[#s.twists+1]=b end
+    end
+    for _,src in pairs(s.inputs) do
+        src.live,src.delta=zeroVector(),q(0,0,0,1)
+    end
+    s.none=FName('None')
+    s.stats={{n=0,pre=0,post=0},{n=0,pre=0,post=0}}
+    s.physicsEnabled=solver~=nil and not avatar.physicsOff
+end
+
+-- A poseable mesh can share its transforms only with meshes that use the
+-- same local palette. Animation, IK and physics always use the global rig.
+local function bindPalette(s,id,visual)
+    local ids=assert(avatar.palettes[id],'unknown palette '..tostring(id))
+    assert(#ids>0 and #ids<=239,'invalid palette size '..#ids)
+    local keys={}
+    for index,global in ipairs(ids) do
+        local b=assert(s.links[global],'bad palette bone '..tostring(global))
+        assert(global<=(avatar.render_count or #s.links) and not keys[b],'invalid palette entry '..global)
+        local parent=avatar.bones[global].parent
+        assert(parent==0 or (b.parent and keys[b.parent]),'missing palette ancestor for '..b.name)
+        local key=FName(('j%03d'):format(index))
+        assert(visual:GetBoneIndex(key)==index,'wrong palette '..id..' template index '..index)
+        keys[b]=key
+        b.writers=b.writers or {}
+        b.writers[#b.writers+1]={target=visual,key=key}
+    end
+    for _,name in ipairs({'l_hand','head','l_foot'}) do
+        assert(keys[s.byName[name]],'missing palette anchor '..name)
+    end
+    if not s.readback then s.readback=keys end
+    s.leaders[id]=visual
+    -- Some global bones belong only to unloaded parts. Do not stop at gaps.
+    -- Rebuild in parent-first global order only when a new leader is loaded.
+    s.render={}
+    for _,b in ipairs(s.links) do
+        if b.writers then s.render[#s.render+1]=b end
+    end
+    s.forcePose=true
+end
+
+-- Reduce only the common translation fed into the simulation. Every collider,
+-- anchor and particle stays in the same translating frame. In particular we
+-- never scale gravity, shrink a bone, or blend a contact back into a collider.
+local function inertiaValue(a)
+    if a.inertiaValue~=nil then return math.max(0,math.min(1,tonumber(a.inertiaValue) or .65)) end
+    return ({[1]=.65,[2]=.4,[3]=1})[a.inertiaMode or 1] or .65
+end
+local function configurePhysics(s,selected)
+    local previous={}
+    for _,sim in ipairs(s.sim or {}) do previous[sim.definition]=sim.state end
+    s.sim,s.samples={},{}
+    s.forcePose=true
+    local samples={}
+    for _,profile in ipairs(avatar.profiles) do
+        if not profile.fid or selected[profile.fid] then
+            local sim={ids={},input={},names={},definition=profile.definition,fid=profile.fid}
+            for _,row in ipairs(profile.ids) do
+                local i,b=row[1],s.links[row[2]]
+                if not samples[b] then
+                    local sample={bone=b,input={}}
+                    s.samples[#s.samples+1]=sample
+                    samples[b]=sample
+                end
+                sim.ids[i],sim.names[b.name]=b,i
+                sim.input[i]=samples[b].input
+            end
+            -- A change of gloves must not restart gravity on the hair.
+            sim.state=previous[profile.definition]
+            if sim.state then sim.state.u.input=sim.input end
+            s.sim[#s.sim+1]=sim
+        end
+    end
+    log(('bound %d bones, %d physics profiles'):format(#s.links,#s.sim))
+end
+
+local function forward(list)
+    for _,b in ipairs(list) do
+        local parent=b.parent
+        if b.src then
+            b.live=b.src.live
+            b.r=product(b.rot,b.src.delta,b.correction)
+        else
+            b.r=parent and parent.r or one
+        end
+        if b.rootOffset then
+            b.p=composePoint(b.pos,b.live,b.r,b.rootOffset)
+        else
+            b.p=composePoint(b.pos,parent.p,parent.r,b.offset)
+        end
+    end
+end
+
+local function animate(s,dt)
+    for _,src in pairs(s.inputs) do
+        local t=s.source:GetSocketTransform(src.key,2)
+        if src.needPosition then
+            local p=t.Translation
+            src.live.X,src.live.Y,src.live.Z=p.X,p.Y,p.Z
+        end
+        product(src.delta,t.Rotation,src.inv)
+    end
+    forward(s.pre)
+    adjust(s,dt)
+    forward(s.post)
+    for _,b in ipairs(s.twists) do b.r=blend(b.parent.r,b.twist.r,.65) end
+    for _,b in ipairs(s.links) do product(b.final,b.r,b.bind) end
+end
+
+local function simulate(s,dt)
+    if not s.physicsEnabled or #s.sim==0 then return end
+    local t=s.source:GetSocketTransform(s.none,0)
+    local r,p=t.Rotation,t.Translation
+    local basis=q(r.X,r.Y,r.Z,r.W)
+    local inverse=inv(basis)
+    local origin=v(p.X,p.Y,p.Z)
+    local factor=100*avatar.scale
+    local reset=not s.origin or length(sub(origin,s.origin))>300
+    s.origin=origin
+    local response=inertiaValue(avatar)
+    local center=s.byName.chest or s.byName.hips or s.byName.root
+    local anchor=composePoint({},origin,basis,center.p)
+    -- Integrate only the change in the common frame. Switching the response
+    -- while standing still must not teleport the solver or restart gravity.
+    if reset then
+        s.follow=zeroVector()
+    elseif response~=1 then
+        s.follow=add(s.follow,scale(sub(anchor,s.lastAnchor),1-response))
+    end
+    s.lastAnchor=anchor
+    local offset=sub(origin,s.follow)
+    local point,rot=zeroVector(),q(0,0,0,1)
+    for _,sample in ipairs(s.samples) do
+        local b,out=sample.bone,sample.input
+        composePoint(point,offset,basis,b.p)
+        product(rot,basis,b.final)
+        out[1],out[2],out[3]=-point.X/factor,point.Y/factor,point.Z/factor
+        out[4],out[5],out[6],out[7]=rot.X,-rot.Y,-rot.Z,rot.W
+    end
+    -- Each Unit owns its time remainder, root discontinuity tests, local
+    -- animation hierarchy and two display samples. Never feed back sent poses.
+    local scope={}
+    for _,sim in ipairs(s.sim) do
+        if not sim.state then
+            sim.state=solver.bindProfile(sim.definition,sim.input,sim.names,sim.fid)
+        end
+        local state=sim.state
+        if reset then state.previous=nil end
+        local before=state.resets
+        state.step(state,dt,sim.definition.shareable and scope or nil)
+        s.steps=s.steps+state.ticks
+        s.resets=(s.resets or 0)+state.resets-before
+        for i,o in pairs(state.written) do
+            local b,a=sim.ids[i],sim.input[i]
+            local x,y,z=o[1]-a[1],o[2]-a[2],o[3]-a[3]
+            point.X,point.Y,point.Z=-x*factor,y*factor,z*factor
+            local shift=length(point)
+            b.simP=b.simP or zeroVector()
+            b.simR=b.simR or q(0,0,0,1)
+            composePoint(b.simP,b.p,inverse,point)
+            rot.X,rot.Y,rot.Z,rot.W=o[4],-o[5],-o[6],o[7]
+            product(b.simR,inverse,rot)
+            assert(shift<250 and math.abs(b.simR.W)<=1.001,'solver diverged at '..b.name)
+            if shift>s.peak then s.peak,s.peakBone=shift,b.name end
+            b.simFrame=s.frames
+        end
+    end
+end
+
+local function report(s)
+    local function metric(t)
+        if t.n==0 then return '-' end
+        return ('%.2f->%.2f'):format(t.pre/t.n,t.post/t.n)
+    end
+    log(('frames=%d IK=%s wrists=%s ankles=%s physics=%s profileSteps=%d profileResets=%d inertia=%.2f physicsPeak=%.2fcm (%s)'):format(
+        s.frames,tostring(compensate),metric(s.stats[1]),metric(s.stats[2]),
+        tostring(s.physicsEnabled),s.steps,s.resets or 0,inertiaValue(avatar),s.peak,s.peakBone or '-'))
+    s.stats={{n=0,pre=0,post=0},{n=0,pre=0,post=0}}
+    s.peak,s.peakBone=0,nil
+end
+
+-- UE stores a local pose. Predict what a bone will inherit from its parent's
+-- *committed* pose, so skipped movements cannot accumulate along a long chain.
+-- 0.005 cm and ~0.005 degrees are absolute component-space tolerances.
+local function commit(s)
+    local force=s.forcePose or s.lastPhysics~=s.physicsEnabled or s.frames%600==0
+    local inverse,delta=q(0,0,0,1),zeroVector()
+    for _,b in ipairs(s.render or s.links) do
+        if not b.key and not b.writers then break end
+        local parent=b.parent
+        local simulated=s.physicsEnabled and b.simFrame==s.frames
+        local p=simulated and b.simP or b.p
+        local r=simulated and b.simR or b.final
+        local pp=parent and parent.sentP or zero
+        local pr=parent and parent.sentR or one
+        local pos,rot=b.sentP,b.sentR
+        if not force then
+            composePoint(pos,pp,pr,b.localP)
+            product(rot,pr,b.localR)
+        end
+        local x,y,z=p.X-pos.X,p.Y-pos.Y,p.Z-pos.Z
+        if force or x*x+y*y+z*z>0.000025 or
+                math.abs(rot.X*r.X+rot.Y*r.Y+rot.Z*r.Z+rot.W*r.W)<0.999999999 then
+            local tr=b.transform
+            tr.Translation,tr.Rotation=p,r
+            if b.key then
+                s.target:SetBoneTransformByName(b.key,tr,1)
+            else
+                for _,writer in ipairs(b.writers) do
+                    writer.target:SetBoneTransformByName(writer.key,tr,1)
+                end
+            end
+            pos.X,pos.Y,pos.Z=p.X,p.Y,p.Z
+            rot.X,rot.Y,rot.Z,rot.W=r.X,r.Y,r.Z,r.W
+            inverse.X,inverse.Y,inverse.Z,inverse.W=-pr.X,-pr.Y,-pr.Z,pr.W
+            delta.X,delta.Y,delta.Z=p.X-pp.X,p.Y-pp.Y,p.Z-pp.Z
+            composePoint(b.localP,zero,inverse,delta)
+            product(b.localR,inverse,r)
+        end
+    end
+    s.forcePose=false
+    s.lastPhysics=s.physicsEnabled
+end
+
+local function pose(s)
+    local now=s.clock:GetTimeSeconds(s.pawn)
+    local dt=math.max(0,now-(s.last or now))
+    s.last=now
+    if dt==0 and s.frames>0 and not s.forcePose then return end
+    animate(s,dt)
+    local ok,why=pcall(simulate,s,dt)
+    if not ok then
+        log('Physics disabled: '..tostring(why))
+        s.physicsEnabled=false
+    end
+    commit(s)
+    s.frames=s.frames+1
+    if s.frames==1 or s.frames==60 or s.frames%600==0 then
+        for _,name in ipairs({'l_hand','head','l_foot'}) do
+            local b=s.byName[name]
+            local got=s.target:GetBoneLocationByName(s.readback and s.readback[b] or b.key,1)
+            assert(length(sub(got,b.p))<.2,'readback '..name..' '..xyz(got)..' vs '..xyz(b.p))
+        end
+        if s.frames==60 then
+            local n=s.byName
+            log('Head '..xyz(n.head.p)..' foot '..xyz(n.l_foot.p)..' R hand '..xyz(n.r_hand.p)..' source '..xyz(n.r_hand.live))
+        end
+        report(s)
+    end
+end
+
+local resourceCache={}
+local function resource(name,directory)
+    local path='/Game/'..(directory or avatar.directory)..'/'..name..'.'..name
+    if resourceCache[path] and valid(resourceCache[path]) then return resourceCache[path] end
+    local obj=asset(path)
+    assert(valid(obj),'missing '..path)
+    resourceCache[path]=obj
+    return obj
+end
+-- These cooked permutations belong to the base game. Resolve them per effect
+-- and bind only the generated avatar's slots, including legacy three-map rows.
+local parents={
+    cloth='/Game/Pal/Model/Character/Player/Outfit/SK_Player_Female_Outfit_Cloth001/v01/MI_Player_Female_Outfit_Cloth001_v01_M01',
+    emissive='/Game/Pal/Model/Character/NPC/SK_NPC_Male_Reward_Paldex/MI_NPC_Male_Reward_Paldex_Glasses',
+    masked='/Game/Others/Legendary_Forge/Materials/Master_materials/Master/M_Master_Props',
+    glass='/Game/Pal/Material/Character/Common/MI_PalLitJewel',
+    flow='/Game/Pal/Effect/Material/M_Cloud'
+}
+local function materialParent(kind)
+    local path=parents[kind]
+    if not path then return nil end
+    if not valid(resourceCache[path]) then
+        resourceCache[path]=nil
+        local ok,obj=pcall(asset,path..'.'..path:match('[^/]+$'))
+        if ok and valid(obj) then resourceCache[path]=obj end
+    end
+    return resourceCache[path]
+end
+
+local function bindMaterial(mat,row,fx,directory)
+    local function texture(param,name)
+        if name then mat:SetTextureParameterValue(FName(param),resource(name,directory)) end
+    end
+    local function scalar(param,value)
+        mat:SetScalarParameterValue(FName(param),value)
+    end
+    local function color(param,rgb,alpha)
+        mat:SetVectorParameterValue(FName(param),{R=rgb[1],G=rgb[2],B=rgb[3],A=alpha or 1})
+    end
+    if fx.kind=='flow' then
+        texture('MainTex',fx.noise)
+        texture('NoiseTex',fx.noise2 or fx.noise)
+        color('Color1',fx.tint,fx.opacity)
+        color('Color2',fx.tint2,fx.opacity)
+        color('FresnelColor',fx.tint2,fx.opacity)
+        scalar('ScrollingU_MainTex',fx.speed[1])
+        scalar('ScrollingV_MainTex',fx.speed[2])
+        scalar('ScrollingU_NoiseTex',fx.speed2[1])
+        scalar('ScrollingV_NoiseTex',fx.speed2[2])
+        scalar('MainAlpha',fx.opacity)
+        scalar('NoiseAlpha',1)
+        scalar('RGBMax',3)
+        scalar('RGBMin',1)
+        scalar('LightRadius',100000)
+        return
+    end
+    if fx.kind=='masked' then
+        texture('Color',row[1])
+        texture('Normal',row[2])
+        texture('AORM',row[3])
+        texture('Opacity_Mask',fx.mask)
+        texture('Emissive',fx.emission)
+        -- The three consecutive s characters are part of the cooked parameter name.
+        scalar('Emisssive_intensity',fx.strength or 0)
+        return
+    end
+    texture('Base Texture',row[1])
+    texture('Normal Map',row[2])
+    texture('MetallicRoughnessOcclusionSpecularTexture',row[3])
+    color('BaseColor',{1,1,1})
+    scalar('Roughness Add',0.05)
+    scalar('Occlusion Add',0)
+    if fx.kind=='glass' then
+        scalar('Jewel Opacity',fx.opacity)
+        scalar('Jewel Refraction',1.03)
+        scalar('Jewel Refract Color Rate',0)
+        texture('Transparency Mask',fx.alpha)
+    end
+    if fx.emission then
+        texture('Emissive Texture',fx.emission)
+        scalar('Emissive Texture Intensity',fx.strength or 0)
+    end
+end
+
+local function dress(visual,unit)
+    local slots=(unit and unit.slots) or avatar.slots or {}
+    local directory=(unit and (unit.textures or unit.directory)) or avatar.directory
+    for i,row in ipairs(slots) do
+        local fx=row[4] or {kind='cloth'}
+        local parent=materialParent(fx.kind)
+        if not valid(parent) then
+            log('Material fallback to cloth for '..tostring(fx.kind))
+            fx={kind='cloth'}
+            parent=materialParent('cloth')
+        end
+        assert(valid(parent),'missing base material')
+        local mat=visual:CreateDynamicMaterialInstance(i-1,parent,FName('None'))
+        assert(valid(mat),'material slot '..i)
+        bindMaterial(mat,row,fx,directory)
+    end
+    log('Applied '..#slots..' materials')
+end
+-- Only persist scalar IDs across Lua reloads. Reacquire live components on
+-- the game thread, and only restore the specific ones owned by this runtime.
+local function rememberComponents(s)
+    local entries={tostring(s.pawn:GetAddress())}
+    for _,c in ipairs(s.originals) do
+        entries[#entries+1]=c.obj:GetAddress()..'='..(c.hidden and '1' or '0')
+    end
+    for _,row in ipairs(s.targets) do
+        entries[#entries+1]=row.obj:GetAddress()..'=mesh'
+    end
+    ModRef:SetSharedVariable('IASPalComponents',table.concat(entries,'|'))
+    ModRef:SetSharedVariable('IASPalTick',s.tick)
+end
+
+local function reclaimComponents(pawn)
+    local old=ModRef:GetSharedVariable('IASPalComponents')
+    if type(old)~='string' or old:match('^%d+')~=tostring(pawn:GetAddress()) then return end
+    local owned={}
+    for addr,value in old:gmatch('|(%d+)=(%w+)') do owned[addr]=value end
+    local source=pawn:GetMainMesh()
+    local tick=ModRef:GetSharedVariable('IASPalTick')
+    local comps=pawn:K2_GetComponentsByClass(StaticFindObject('/Script/Engine.SkinnedMeshComponent'))
+    local count=0
+    for i=#comps,1,-1 do
+        local c=comps[i]:get()
+        local val=valid(c) and owned[tostring(c:GetAddress())]
+        if val=='mesh' and c:IsA('/Script/Engine.PoseableMeshComponent') then
+            c:SetVisibility(false,false)
+            c:K2_DestroyComponent(pawn)
+            count=count+1
+        elseif val=='0' or val=='1' then
+            c:SetHiddenInGame(val=='1',false)
+            if tick~=nil and valid(source) and source:GetAddress()==c:GetAddress() then
+                source.VisibilityBasedAnimTickOption=tick
+            end
+        end
+    end
+    ModRef:SetSharedVariable('IASPalComponents',nil)
+    log('Recovered '..count..' old IAS meshes')
+end
+
+local active
+local function restore()
+    local s=active
+    if not s then return end
+    active=nil
+    ModRef:SetSharedVariable('IASPalComponents',nil)
+    if s.stats then report(s) end
+    for _,item in ipairs(s.originals) do
+        if valid(item.obj) then item.obj:SetHiddenInGame(item.hidden,false) end
+    end
+    if valid(s.source) and s.tick~=nil then s.source.VisibilityBasedAnimTickOption=s.tick end
+    for i=#(s.targets or {}),1,-1 do
+        local row=s.targets[i]
+        if valid(row.obj) then
+            row.obj:SetVisibility(false,false)
+            row.obj:K2_DestroyComponent(s.pawn)
+        end
+    end
+    log("Restored after "..s.frames.." updates")
+end
+local function updateUnitVisibility(s)
+    local selected={}
+    if avatar.units then
+        for _,fid in pairs(avatar.chosen) do
+            if fid~='hidden' then
+                local render=avatar.shared_meshes and avatar.shared_meshes[fid] or fid
+                selected[render]=true
+                for _,extra in ipairs((avatar.followers or {})[fid] or {}) do
+                    selected[extra]=true
+                end
+            end
+        end
+    else
+        selected[avatar.directory]=true
+    end
+    local ids={}
+    for fid in pairs(selected) do ids[#ids+1]=fid end
+    table.sort(ids)
+    -- Keep each leader alive even when its own geometry is hidden. Load other
+    -- parts only when selected, and never share poses across different palettes.
+    local addedLeader=false
+    for _,fid in ipairs(ids) do
+        if not s.loaded[fid] then
+            local unit=assert(s.units[fid],'missing variant '..fid)
+            local mesh=resource('SK_Grid',unit.directory)
+            local cls=StaticFindObject('/Script/Engine.PoseableMeshComponent')
+            local visual=s.pawn:AddComponentByClass(cls,true,identity(),false)
+            assert(valid(visual),'Cannot create poseable mesh '..fid)
+            local row={id=fid,obj=visual}
+            s.targets[#s.targets+1]=row
+            visual:SetVisibility(false,false)
+            visual:SetCollisionEnabled(0)
+            visual:SetSkinnedAssetAndUpdate(mesh,true)
+            assert(visual:K2_AttachToComponent(s.source,FName('None'),2,2,2,false),'Attach failed')
+            if s.preview then visual:K2_SetRelativeLocation(v(70,0,0),false,{},true) end
+            if s.leaders then
+                local id=assert(unit.palette,'missing palette for '..fid)
+                local leader=s.leaders[id]
+                if leader then
+                    visual:SetLeaderPoseComponent(leader,true,false)
+                else
+                    if not s.target then s.target=visual end
+                    visual.VisibilityBasedAnimTickOption=0
+                    if not s.links then bind(s) end
+                    bindPalette(s,id,visual)
+                    addedLeader=true
+                end
+            elseif not s.target then
+                s.target=visual
+                visual.VisibilityBasedAnimTickOption=0
+            else
+                visual:SetLeaderPoseComponent(s.target,true,false)
+            end
+            dress(visual,unit)
+            s.loaded[fid]=row
+        end
+    end
+    assert(s.target,'No IAS mesh units')
+    if not s.links then bind(s) end
+    configurePhysics(s,selected)
+    if addedLeader and s.frames>0 then pose(s) end
+    rememberComponents(s)
+    for _,row in ipairs(s.targets) do
+        row.selected=selected[row.id] or false
+        row.obj:SetVisibility(row.selected,false)
+    end
+end
+
+local function activate(preview)
+    refreshSkins()
+    assert(avatar,'No IAS skin descriptor loaded')
+    local pc=helpers.GetPlayerController()
+    local pawn=valid(pc) and pc.Pawn
+    assert(valid(pawn) and pawn:IsA("/Script/Pal.PalPlayerCharacter"),"Enter world first")
+    local s={pc=pc,pawn=pawn,source=pawn:GetMainMesh(),frames=0,originals={},steps=0,peak=0,preview=preview,
+             clock=StaticFindObject("/Script/Engine.Default__GameplayStatics")}
+    assert(valid(s.source),"No source")
+    active=s
+    log("Source "..s.source:GetFullName().." bones="..s.source:GetNumBones())
+    local head=pawn:GetHeadMesh()
+    log("Head "..(valid(head) and head:GetFullName() or "none"))
+    local comps=pawn:K2_GetComponentsByClass(StaticFindObject("/Script/Engine.SkeletalMeshComponent"))
+    for i=1,#comps do
+        local c=comps[i]:get()
+        local a=c:GetSkeletalMeshAsset()
+        log(c:GetFullName().." hidden="..tostring(c.bHiddenInGame).." mesh="..(valid(a) and a:GetFullName() or "-"))
+        if valid(a) and (c:GetAddress()==s.source:GetAddress() or (valid(head) and c:GetAddress()==head:GetAddress())
+          or a:GetFullName():find("/Character/Player/",1,true)) then
+            s.originals[#s.originals+1]={obj=c,hidden=c.bHiddenInGame}
+        end
+    end
+    s.targets,s.loaded={},{}
+    if avatar.palettes then s.leaders={} end
+    s.units=avatar.units or {[avatar.directory]={directory=avatar.directory,slots=avatar.slots}}
+    if not preview then s.tick=s.source.VisibilityBasedAnimTickOption end
+    updateUnitVisibility(s)
+    pose(s)
+    if not preview then
+        s.source.VisibilityBasedAnimTickOption=0
+        for _,c in ipairs(s.originals) do c.obj:SetHiddenInGame(true,false) end
+    end
+    log("Committed preview="..tostring(preview).." originals="..#s.originals)
+end
+local function guarded(fn)
+    local ok,why=pcall(fn)
+    if not ok then
+        log("Stopped: "..tostring(why))
+        local clean,err=pcall(restore)
+        if not clean then log("Cleanup: "..tostring(err)) end
+    end
+end
+local automatic=true
+local ui=require('ias_window')
+
+local function optionIndex(group)
+    local first
+    for i,option in ipairs(group.options or {}) do
+        local match=true
+        for src,fid in pairs(option.routes or {}) do
+            if (avatar.chosen or {})[src]~=fid then match=false break end
+        end
+        if match then
+            if group.id~='equipment' or option.id==(group.active or group.default) then return i end
+            first=first or i
+        end
+    end
+    return first
+end
+
+local function uiModel()
+    local groups={}
+    for _,g in ipairs(avatar.options or {}) do
+        local option=g.options[optionIndex(g)]
+        groups[#groups+1]={title=g.label or g.id,value=option and (option.label or option.id) or '自定义'}
+    end
+    local name=skinName(avatar)
+    for _,other in ipairs(skins) do
+        if other~=avatar and skinName(other)==name then
+            name=name..' · '..avatar.directory:sub(-4)
+            break
+        end
+    end
+    local preview=active and active.preview or false
+    local sim=active and #active.sim>0 and solver~=nil
+    return {index=skinIndex,total=#skins,name=name,groups=groups,
+        mode=preview and '并排预览' or active and '已应用' or '原角色',
+        inertia=math.floor(inertiaValue(avatar)*100+.5),ik=compensate,physics=sim and active.physicsEnabled,sim=sim,
+        worn=active and not preview,preview=preview}
+end
+
+local function cycleOption(index,step)
+    local group=(avatar.options or {})[index]
+    if not group or #group.options==0 then return end
+    local i=((optionIndex(group) or 1)-1+step)%#group.options+1
+    local option=group.options[i]
+    if group.id=='equipment' then group.active=option.id end
+    for src,fid in pairs(option.routes or {}) do avatar.chosen[src]=fid end
+    if active then updateUnitVisibility(active) end
+    log(('Option %s -> %s'):format(group.label or group.id,option.label or option.id))
+end
+
+local function changeSkin(step)
+    if #skins<2 then return end
+    local wasActive,preview=active~=nil,active and active.preview
+    restore()
+    selectSkin((skinIndex-1+step)%#skins+1)
+    log(('Selected skin %d/%d %s %s'):format(skinIndex,#skins,skinName(avatar),avatar.directory))
+    if wasActive then activate(preview) end
+end
+
+-- Both native UMG and hotkeys dispatch on the game thread, with one refresh
+-- after the new model state has been committed.
+local function dispatch(action)
+    local switch=action=='prevSkin' or action=='nextSkin'
+    guarded(function()
+        refreshSkins()
+        if not avatar then log('No IAS skin installed') return end
+        if switch then
+            changeSkin(action=='prevSkin' and -1 or 1)
+        elseif action=='ik' then
+            if active then report(active);active.origin=nil end
+            compensate=not compensate
+            log('Compensation enabled='..tostring(compensate))
+        elseif action=='inertia' then
+            if active and solver and #active.sim>0 then
+                avatar.inertiaMode=(avatar.inertiaMode or 1)%3+1
+                avatar.inertiaValue=nil
+                log('Translation inertia '..inertiaValue(avatar))
+            end
+        elseif type(action)=='table' and action[1]=='inertiaSet' then
+            if active and solver and #active.sim>0 then
+                local value=math.max(0,math.min(100,tonumber(action[2]) or 65))/100
+                avatar.inertiaValue=value
+                log('Translation inertia '..value)
+            end
+        elseif action=='physics' then
+            if active and solver and #active.sim>0 then
+                active.origin=nil
+                active.physicsEnabled=not active.physicsEnabled
+                avatar.physicsOff=not active.physicsEnabled
+                log('Physics enabled='..tostring(active.physicsEnabled))
+            end
+        elseif action=='wear' or action=='preview' then
+            local preview=action=='preview'
+            local same=active and active.preview==preview
+            restore()
+            if not same then activate(preview) end
+            automatic=false
+        elseif action=='reset' then
+            for _,g in ipairs(avatar.options or {}) do
+                for _,o in ipairs(g.options or {}) do
+                    if o.id==g.default then
+                        if g.id=='equipment' then g.active=o.id end
+                        for src,fid in pairs(o.routes or {}) do avatar.chosen[src]=fid end
+                    end
+                end
+            end
+            if active then updateUnitVisibility(active) end
+            log('Reset differences')
+        elseif type(action)=='table' and action[1]=='option' then
+            cycleOption(action[2],action[3])
+        end
+    end)
+    ui.refresh(switch or action=='reset')
+end
+
+local function showPanel()
+    if ui.visible() then
+        log('F4 close')
+        return ui.close()
+    end
+    local pc=helpers.GetPlayerController()
+    if not valid(pc) or not valid(pc.Pawn) or not pc.Pawn:IsA('/Script/Pal.PalPlayerCharacter') then
+        log('F4 ignored outside player world')
+        return
+    end
+    refreshSkins()
+    if not avatar then log('F4 no registered skin') return end
+    log('F4 open')
+    ui.open(pc,asset,log,uiModel,dispatch)
+end
+local function guardUI(fn)
+    local ok,err=pcall(fn)
+    if not ok then
+        log('Panel error '..tostring(err))
+        local clean,reason=pcall(ui.close)
+        if not clean then log('Panel cleanup '..tostring(reason)) end
+    end
+end
+
+RegisterKeyBind(Key.F4,function()
+    ExecuteInGameThread(function() guardUI(showPanel) end)
+end)
+local function bindAction(key,action)
+    RegisterKeyBind(key,function()
+        ExecuteInGameThread(function() guardUI(function() dispatch(action) end) end)
+    end)
+end
+bindAction(Key.F7,'nextSkin')
+bindAction(Key.F11,{'option',1,1})
+bindAction(Key.F8,'preview')
+bindAction(Key.F9,'wear')
+bindAction(Key.F10,'ik')
+bindAction(Key.F5,'physics')
+
+-- Hot reload drops local Lua handles but leaves the viewport and pawn alive.
+-- Clean them up once, without touching another mod's widgets or components.
+ExecuteInGameThread(function()
+    guardUI(function() ui.recover(log) end)
+    if ModRef:GetSharedVariable('IASPalComponents') then
+        local pawn=helpers.GetPlayer()
+        if valid(pawn) then reclaimComponents(pawn) end
+    end
+end)
+
+LoopInGameThreadAfterFrames(1,function()
+    if ui.visible() then guardUI(ui.tick) end
+    if not active then return end
+    guarded(function()
+        local s=active
+        if not valid(s.pawn) or not valid(s.source) or not valid(s.target)
+          or not valid(s.pc) or not valid(s.pc.Pawn) or s.pc.Pawn:GetAddress()~=s.pawn:GetAddress() then
+            restore()
+            return
+        end
+        if s.leaders then
+            for _,leader in pairs(s.leaders) do
+                if not valid(leader) then restore() return end
+            end
+        end
+        pose(s)
+    end)
+end)
+log("Ready. F4 panel, F7 skin, F11 difference, F8 preview, F9 replace, F10 compensation, F5 physics.")
+
+local observed
+LoopAsync(1500,function()
+    if not automatic then return true end
+    ExecuteInGameThread(function()
+        if not automatic or active then return end
+        refreshSkins()
+        if not avatar then return end
+        local pawn=helpers.GetPlayer()
+        if valid(pawn) and pawn:IsA('/Script/Pal.PalPlayerCharacter') and pawn:GetFullName():find('/Maps/MainWorld',1,true) then
+            if observed==pawn:GetAddress() then
+                automatic=false
+                guarded(function() activate(false) end)
+                guardUI(ui.refresh)
+            else observed=pawn:GetAddress() end
+        end
+    end)
+    return false
+end)

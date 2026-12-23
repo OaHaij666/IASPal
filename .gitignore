@@ -1,0 +1,32 @@
+# Local research, third-party input, game packages and old prototypes
+/local/
+/dist/
+/projects/smoke-tests/
+/docs/其他/
+/docs/地图/
+/docs/帕鲁/
+/docs/角色/
+/docs/通用/
+*.pak
+*.7z
+*.rar
+*.zip
+*.log
+*.dmp
+*.exe
+*.dll
+*.pdb
+*.sav
+.env
+.env.*
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.vscode/
+.idea/
+.DS_Store
+# Pending redistribution review. Keep build scripts and metadata visible.
+/tools/stock-rigs/targets.json
+/runtime/ias_solver.lua

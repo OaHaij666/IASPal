@@ -1,0 +1,10 @@
+* text=auto
+*.sh text eol=lf
+build/IASPal-cli text eol=lf
+*.lua text eol=lf
+*.py text eol=lf
+*.spec text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.png binary
+*.ico binary

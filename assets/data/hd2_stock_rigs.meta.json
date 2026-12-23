@@ -1,0 +1,33 @@
+{
+  "compressed_bytes": 423265,
+  "raw_bytes": 1870654,
+  "schema": 2,
+  "sha256": "23190a71f82f63a2c9277fe82f8ad3ed093bdca26b4c41da0f82382783837f69",
+  "source": {
+    "aq_commit": "f999f3375407020d4ea827db132b2b53b655aa89",
+    "avatar_sha256": "7e9f2db9f36eab58b62b47ed651f66fe19b6869c45ca86746c30ef87f324e7de",
+    "build": "27243501",
+    "errors": [
+      [
+        "782350ebeb6de6d8",
+        "toc",
+        "No such file or directory"
+      ]
+    ],
+    "expected_registry": "a276b8fb634051d18982ce4392dc72d96ff4ab5227972b66127359c39b4d89a3",
+    "matched_equipment": 3279,
+    "matches_registry": false,
+    "registry_sha256": "04098c7d75d10977af3c889a88f75500e5d625343f1969ee9507a71023f9fcf4",
+    "summary": {
+      "avatar_found": 1,
+      "avatar_requested": 1,
+      "body_found": 3114,
+      "body_requested": 3114,
+      "errors": 1,
+      "helmet_found": 165,
+      "helmet_requested": 166,
+      "unique_records": 2050,
+      "unnamed_hashes": 290
+    }
+  }
+}
