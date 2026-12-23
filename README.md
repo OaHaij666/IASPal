@@ -1,30 +1,52 @@
-# IASPal
+# IASPal · 幻兽帕鲁幻化衣橱
 
-将 Helldivers 2 的 IAS 2.0 人物包和普通护甲替换包转换为幻兽帕鲁单机皮肤。转换器提供图形界面和命令行，游戏端通过 UE4SS 提供 F4 衣橱、独立差分、动作补偿和附加骨骼物理。
+把《绝地潜兵 2》（Helldivers 2）的人物模组带进《幻兽帕鲁》。IASPal 将 IAS 角色包和普通护甲替换模组转换成可安装的皮肤。进入单机世界后，按 **F4** 就能换角色、切换服装和配饰，或调整头发与衣物的摆动。
 
-**当前为本地测试版。** 仅转换已识别的原版材质。含自定义 Shader 的包会被拒绝。HD2FF 动态表情尚未移植。连续换肤曾出现卡死，原因仍在排查。
+**[下载 Windows x64 版](https://github.com/OaHaij666/IASPal/releases/download/v0.1.0-beta/IASPal-windows-x64.zip) · [下载 Linux x64 版](https://github.com/OaHaij666/IASPal/releases/download/v0.1.0-beta/IASPal-linux-x64.tar.gz) · [全部版本与更新包](https://github.com/OaHaij666/IASPal/releases)**
 
-## 使用
+## 第一次使用
 
-1. 从已构建的发行包启动 Linux 或 Windows 版转换器，选择人物包和作者提供的配套材质。
-2. 导出安装 ZIP，检查警告和保留的体型、差分与物理信息。
-3. 退出游戏，按[安装说明](docs/INSTALL.txt)合并到装有 UE4SS 的游戏目录。进入单机世界按 F4 打开衣橱。
+准备好一个人物模组，并为《幻兽帕鲁》安装支持 `LoopInGameThreadAfterFrames` 的 UE4SS。转换器可以离线运行，无需安装《绝地潜兵 2》、IAS 客户端、Blender、虚幻引擎或 Python。
 
-使用打包好的程序无需安装 UE、Blender 或 Python。详见[用户手册](docs/README.md)和[转换故障排查](skills/iaspal-repair/SKILL.md)。需要 AI 协助时可用 [iaspal-repair](skills/iaspal-repair/SKILL.md)。
+1. **打开转换器。** 完整解压下载包，Windows 运行 `IASPal.exe`，Linux 运行 `./IASPal`。
+2. **选择人物。** 点击「打开人物包」，选择 `.zip` 或 `.7z`。如果作者将模型和材质分开发布，先打开 `PurePatch`，再点「补充材质包」选择配套的 `SharedMaterials`。
+3. **导出安装包。** 选择初始外观，点击「导出安装包」。想在游戏里切换其他外观，请保持「仅导出当前组合」未勾选。
+4. **安装并打开衣橱。** 退出游戏，把导出 ZIP 里的 `Pal` 文件夹合并到游戏根目录下已有的 `Pal` 文件夹。进入单机世界，按 **F4** 打开衣橱。
 
-## 开发
+首次导出的皮肤包已包含衣橱。已有用户可以单独下载[运行时更新包](https://github.com/OaHaij666/IASPal/releases/download/v0.1.0-beta/IASPal-runtime-update.zip)，保留已安装的皮肤。详见[安装、更新与卸载](docs/INSTALL.txt)。
 
-| 目录 | 用途 |
+## 在衣橱里能做什么
+
+- **切换皮肤和差分。** 同时安装多套皮肤后，用角色名两侧的箭头切换。每套皮肤会在本次游戏中分别记住服装、配饰等选择。
+- **使用自定义骨架。** IAS 角色保留自己的骨架比例。动作补偿会调整手脚落点，减少握持工具或武器时的错位。
+- **调节附加骨骼物理。** 带物理配置的 IAS 角色可以调节平移惯性。默认值为 65%，跑跳时觉得摆动过大，可以试试 40%。
+- **切换普通护甲和体型。** 一个模组替换多套护甲时，可在「护甲与体型」里切换整套外观和配套头盔。普通护甲使用 HD2 原版骨架，无附加骨骼物理。
+
+| 快捷键 | 功能 |
 | --- | --- |
-| converter/ | Python GUI、CLI、资源解析、转换和安装包生成 |
-| runtime/ | 游戏端 Lua 管理器和衣橱 |
-| assets/ | 图标、模板、预编译界面和骨架索引 |
-| tools/ | UE 模板生成、骨架采集和 HD2 数据检查 |
-| tests/ | Python 与 Lua 回归测试 |
-| build/ | 双平台打包和发行校验 |
-| skills/ | AI 修复 Skill 源文件 |
-| docs/ | 使用手册、技术文档和诊断指南 |
+| F4 | 打开或关闭衣橱 |
+| F5 | 开关附加骨骼物理 |
+| F7 | 切换到下一套皮肤 |
+| F8 | 并排预览 |
+| F9 | 应用皮肤或恢复原角色 |
+| F10 | 开关动作补偿 |
+| F11 | 切换第一组差分 |
 
-[构建与测试](docs/BUILD.md) · [转换原理](docs/ALGORITHM.md) · [第三方资源清单](THIRD_PARTY_NOTICES.md)
+## 兼容性与故障排查
 
-源码清单不含全部构建输入。完整构建需要另行准备经授权的物理模块、骨架数据和 UE 资产。
+支持带静态人物描述的 IAS 2.x 纯 Patch 和使用原版骨架的普通人物护甲包。遇到包含多个独立人物的合集，请先解开外层压缩包，按人物分别转换。
+
+转换器支持已识别的 HD2 原版材质。包含自定义 Shader 的包会被拒绝，请选择作者提供的原版材质版本。透明、发光和流光效果可能与原作有差异。HD2FF 动态表情暂未支持。
+
+- 转换失败时，点击「导出诊断」，查看[用户手册与 CLI 参数](docs/README.md)，或配合 [iaspal-repair Skill](skills/iaspal-repair/SKILL.md) 排查。
+- 连续切换皮肤时曾出现卡死。若遇到此问题，请保留本次的 `UE4SS.log`，在 [Issues](https://github.com/OaHaij666/IASPal/issues) 中注明切换前后的皮肤、差分和物理设置。
+
+## 致谢与授权
+
+感谢 **Estecsky** 开发 [HD2 Integrated Armor System（IAS）](https://github.com/Estecsky/HD2-Integrated-Armor-System/)，并授权 IASPal 将 IAS 移植到《幻兽帕鲁》。IASPal 沿用了 IAS 的自定义骨架和外观差分设计，并适配了原版物理解算器。
+
+也感谢为《绝地潜兵 2》制作人物模组的作者们。分享转换后的皮肤时，请遵守相应作者对模型、贴图和其他素材的使用与分发要求。
+
+## 开发文档
+
+[构建与测试](docs/BUILD.md) · [转换原理](docs/ALGORITHM.md) · [第三方资源说明](THIRD_PARTY_NOTICES.md)
