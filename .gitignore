@@ -29,4 +29,5 @@ __pycache__/
 .DS_Store
 # Pending redistribution review. Keep build scripts and metadata visible.
 /tools/stock-rigs/targets.json
-/runtime/ias_solver.lua
+!/assets/templates/templates.zip
+!/runtime/ias_solver.lua
