@@ -18,6 +18,8 @@ if len(sys.argv) == 2:
     adapted = Path(workpath) / "ias_solver.lua"
     adapted.write_text(solver(Path(sys.argv[1])), encoding="utf-8", newline="\n")
     datas.append((str(adapted), "runtime"))
+else:
+    datas.append((str(src.parent / "runtime/ias_solver.lua"), "runtime"))
 
 license_file = Path(sysconfig.get_path("stdlib")) / "LICENSE.txt"
 if license_file.exists():

@@ -93,7 +93,7 @@ def select(source, entries, notices):
             if (re.search(rb'(?m)^[ \t]*local\s+model\s*=\s*\{',raw.removeprefix(b'\xef\xbb\xbf'))
                     or b'-- HD2-Addon: mods/ias_port/ias_' in raw):
                 owners.add(path)
-            elif b'"definition"' in raw or b'["schema"]' in raw and b'["routes"]' in raw:
+            elif b'expression_profile' in raw or b'"definition"' in raw or b'definition=' in raw or b'["schema"]' in raw and b'["routes"]' in raw:
                 profiles.add(path)
     mains = set(keys)
     if not owners and units:

@@ -9,7 +9,7 @@ local f=assert(io.open('runtime/main.lua','rb'))
 local code=f:read('*a')
 f:close()
 
-local function run(multi,bad,physics)
+local function run(multi,bad,physics,swap)
     local data={directory='IAS01',bones={},units={},profiles={},chosen={a='a',b='b'}}
     local poses,srcIndex,ids={},{},{}
     local function bone(name,parent,x,z,source)
@@ -93,10 +93,10 @@ local function run(multi,bad,physics)
             GetAddress=function() return i+2 end, SetCollisionEnabled=noop,
             K2_AttachToComponent=yes,K2_DestroyComponent=function(self) self.destroyed=true end,
             SetVisibility=function(self,v) self.visible=v end,
-            SetSkinnedAssetAndUpdate=noop,
+            SetSkinnedAssetAndUpdate=function(self,mesh) self.mesh=mesh end,
             SetLeaderPoseComponent=function(self,leader) self.leader=leader end}
         function obj:CreateDynamicMaterialInstance(i,parent)
-            local values={}
+            local values={parent=parent}
             applied[i]=values
             local function save(_,k,v) values[k]=v end
             return {IsValid=yes,SetScalarParameterValue=save,
@@ -116,7 +116,7 @@ local function run(multi,bad,physics)
             self.count=self.count+1
         end
         function obj:GetBoneLocationByName(name,space)
-            assert((i==1 or physics and not self.leader) and space==1)
+            assert((i==1 or (physics or swap) and not self.leader) and space==1)
             self.reads[#self.reads+1]=name
             return assert(self.writes[name])
         end
@@ -124,15 +124,34 @@ local function run(multi,bad,physics)
         return obj
     end
     local pc={IsValid=yes,Pawn=pawn}
+    local registry,other
+    if swap then
+        registry='Mods/IASPal_IAS01/Scripts/avatar.lua|Mods/IASPal_IAS02/Scripts/avatar.lua'
+        other={directory='IAS02',profiles={},bones=data.bones,render_count=data.render_count,
+            slots={{'base','normal','packed'}}}
+    end
+    local assets,loads={},{}
+    local function loadAsset(_,path)
+        loads[path]=(loads[path] or 0)+1
+        local obj={IsValid=yes,path=path}
+        assets[#assets+1]=obj
+        return obj
+    end
     local system={MakeSoftObjectPath=pass,Conv_SoftObjPathToSoftObjRef=pass,
-        LoadAsset_Blocking=function() return {IsValid=yes} end,GetTimeSeconds=function() return now end}
+        LoadAsset_Blocking=loadAsset,GetTimeSeconds=function() return now end}
     local env=setmetatable({
         FName=function(s) return s end, StaticFindObject=function() return system end,
         Key=setmetatable({},{__index=function(_,k) return k end}),
         RegisterKeyBind=function(k,fn) keys[k]=fn end,
         ExecuteInGameThread=function(fn) fn() end,LoopAsync=noop,
         LoopInGameThreadAfterFrames=function(_,fn) callback=fn end,
-        ModRef={GetSharedVariable=noop,SetSharedVariable=noop},
+        ModRef={GetSharedVariable=function(_,k) if k=='IASPalSkinPaths' then return registry end end,
+            SetSharedVariable=noop},
+        dofile=function(path)
+            if path:find('IAS01/',1,true) then return data end
+            assert(path:find('IAS02/',1,true))
+            return other
+        end,
         print=function(msg) logs[#logs+1]=msg end,
         require=function(name)
             if name=='UEHelpers' then return {GetPlayerController=function() return pc end} end
@@ -160,6 +179,28 @@ local function run(multi,bad,physics)
     end
     frame()
     assert(a.count==size,'unchanged bones should not be rewritten')
+    if swap then
+        local base='/Game/a/base.base'
+        local parent=applied[0].parent.path
+        assert(loads[base]==1 and applied[0]['Base Texture']==applied[1].Color)
+        local original=assets
+        assets={}
+        keys.F7()
+        assert(a.destroyed and b.destroyed and objects[3].visible,table.concat(logs))
+        assert(applied[0]['Base Texture'].path=='/Game/IAS02/base.base')
+        -- Destroying A allows UE to recycle the addresses for unrelated
+        -- objects. IsValid() still returns true on these old Lua wrappers.
+        for _,obj in ipairs(original) do obj.path='/Game/reused.reused' end
+        keys.F7()
+        assert(objects[3].destroyed and objects[4].visible,table.concat(logs))
+        assert(objects[4].mesh.path=='/Game/a/SK_Grid.SK_Grid','recycled mesh')
+        assert(applied[0]['Base Texture'].path==base and loads[base]==2,'recycled texture')
+        assert(applied[0].parent.path==parent and loads[parent]==3,'recycled parent')
+        assert(applied[1].Opacity_Mask.path=='/Game/a/cutout.cutout')
+        assert(not table.concat(logs):find('Stopped:'),table.concat(logs))
+        print('PASS F7 A/B/A re-resolves meshes, material parents and textures after address reuse')
+        return
+    end
     if physics then
         keys.F4()
         assert(read().sim and read().physics and read().inertia==65,table.concat(logs))
@@ -218,5 +259,6 @@ end
 run(false,false)
 run(true,false)
 run(true,true)
+run(false,false,nil,true)
 if arg[1] then run(false,false,dofile(arg[1])) end
 print('PASS: legacy, helper bones, 245 bone rig, lazy leaders, shared writes, local readback, invalid index cleanup')

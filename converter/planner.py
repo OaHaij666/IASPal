@@ -98,7 +98,8 @@ def normalize(r, m, p, warnings):
         model['shapes']['head'] = {'无独立头部':[]}
         warnings.append('作者未定义单独的头部，使用身体包中的模型。请确认身体已包含所需头部外观。')
     if model.get('morph'):
-        warnings.append('检测到 IAS 形态键，仅转换基础网格，不处理表情和自动眨眼。')
+        check(m.get('_native_aliases'), 'IAS 形态键缺少已验证的 v3 材质或对应的原版底材')
+        warnings.append('已匹配 IAS 官方形态键和原版底材，忽略 HD2 GPU 程序。')
     if m.get('equipmentSockets'):
         warnings.append('检测到 HD2 收纳挂点，帕鲁仍使用自己的装备挂点。')
     if m.get('authorGrips'):
@@ -208,6 +209,44 @@ def project(m, body, head, selected_only=False):
     return chosen, active
 
 
+def validate_rules(sim,link):
+    def vec(row,n):
+        check(len(row)==n and all(type(v) in (float,int) and math.isfinite(v) for v in row),
+              '衣物驱动参数无效')
+    v2 = sim.get('poseVersion')==2
+    known = set(sim['sources'])
+    for row in sim['localBones']:
+        check(row[0] not in known and row[1] in known,'物理骨骼必须按父子顺序排列')
+        known.add(row[0])
+        check(not row[4] or type(row[4]) is int and 1<=row[4]<=len(sim['rules']), '衣物规则索引无效')
+    if v2:
+        check(sorted(sim.get('poseChainOrder',[]))==list(range(1,len(sim['chains'])+1)),
+              '衣物模拟链顺序无效')
+    for rule in sim['rules']:
+        check(1<=len(rule['inputs'])<=2 and len(rule['axes'])==3,'衣物驱动轴无效')
+        if v2 or 'target' in rule:
+            check(rule['target'] in known,'衣物目标骨骼缺失')
+        for a,b,neutral in rule['inputs']:
+            link(a)
+            link(b)
+            vec(neutral,4)
+            check(not v2 or a in known and b in known,'衣物输入骨骼缺失')
+        for axis in rule['axes']:
+            vec(axis[:3],3)
+            points=axis[3]
+            kind=axis[4] if len(axis)>4 else 0
+            check(points and kind in range(5) and (len(rule['inputs'])==1 or axis[2] in (1,2,3)),
+                  '衣物插值参数无效')
+            for point in points:
+                vec(point,4)
+            if kind in (3,4):
+                check(all(a[0]<b[0] for a,b in zip(points,points[1:])), '衣物曲线顺序无效')
+            if kind in (2,3):
+                check(len(axis[5])==len(points),'衣物曲线切线缺失')
+                for tangent in axis[5]:
+                    vec(tangent,3)
+
+
 def inspect_unit(m, ph, fid):
     assets = m['_assets']
     unit = assets.unit(fid)
@@ -225,7 +264,8 @@ def inspect_unit(m, ph, fid):
         check(link(i)['name']==name,f'{fid} 动画骨 {i} 与 {name} 不符')
     if fid in ph:
         sim = ph[fid]
-        check(sim['count']==len(nodes) and not sim.get('rules'), '物理配置不兼容，可尝试 --no-physics')
+        validate_rules(sim,link)
+        check(sim['count']==len(nodes), '物理配置不兼容，可尝试 --no-physics')
         dt = sim.get('fixed_dt',1/60)
         check(type(dt) in (float,int) and 1/240-1e-9<=dt<=1/15+1e-8,
               '物理配置 fixed_dt 超出 IAS 支持的 15–240 Hz')
@@ -318,6 +358,8 @@ def required_anchor(m,ph,fid,name):
     pending=list(assets.channels[fid])
     if fid in ph:
         pending.extend(i-1 for i in ph[fid]['sources'])
+        for rule in ph[fid]['rules']:
+            pending.extend(i-1 for pair in rule['inputs'] for i in pair[:2])
         pending.extend(row[0]-1 for row in ph[fid]['localBones'])
     seen=set()
     while pending:

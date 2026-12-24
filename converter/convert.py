@@ -14,9 +14,10 @@ import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from resources import ASSETS, RUNTIME, DOCS, ROOT
+from resources import ASSETS, RUNTIME, DOCS
 from ias_read import archive, descriptor_tables, check, same_resource
 import cooked, mesh, pak, planner
+import expressions
 from shader_policy import CustomShaderError, require_stock
 import stock_rigs, ordinary, package_scope
 from physics_source import solver
@@ -120,7 +121,7 @@ def literal(obj):
         return '"'+''.join('\\%03d'%ord(c) if ord(c)<32 else '\\'+c if c in '"\\' else c for c in obj)+'"'
     return json.dumps(obj,allow_nan=False)
 
-def prepare(path, work, profile=None, materials=None):
+def prepare(path, work, profile=None, materials=None, face=None):
     cfg = planner.read_profile(profile)
     check(path.exists(), f'找不到人物包 {path}')
     warnings = []
@@ -130,10 +131,22 @@ def prepare(path, work, profile=None, materials=None):
         selected,locations,owner,manifest = package_scope.select(source,entries,warnings)
         return selected
     locations,owner,manifest = {},source,{}
-    r = archive(source,notices=warnings,inspect_record=require_stock,select_patches=select)
+    scan = expressions.ShaderScan()
+    r = archive(source,notices=warnings,inspect_record=scan.inspect,select_patches=select)
+    faces = {}
+    expressions.take_faces(r,faces)
+    if face:
+        external_faces = {}
+        companion = archive(extract(face,work/'face'),
+                            inspect_record=lambda *row: require_stock(*row,source='补充表情包'))
+        expressions.take_faces(companion,external_faces,external=True)
+        check(external_faces,'表情包中没有 HD2FF 表情描述')
+        check(any(('unit',fid) in r for fid in external_faces),'HD2FF 表情包与当前人物的 Unit ID 不匹配')
+        for fid,item in external_faces.items():
+            check(faces.setdefault(fid,item)==item, '补充表情与内置表情冲突')
     if materials:
         extra = extract(materials, work/'materials')
-        add = archive(extra,notices=warnings,inspect_record=lambda *row: require_stock(*row,source='补充材质包'))
+        add = archive(extra,notices=warnings,inspect_record=lambda *row: scan.inspect(*row,source='补充材质包'))
         check(not any(k in ('unit','lua','bones') for k,_ in add),'补充材质包中包含人物、脚本或骨架，请仅选择独立材质包')
         imported = 0
         for key,res in add.items():
@@ -148,6 +161,7 @@ def prepare(path, work, profile=None, materials=None):
     if any(kind=='lua' for kind,_ in r):
         models, ph = descriptor_tables(r)
         check(all(not any(k.startswith('_') for k in row) for row in models),'IAS 描述含内部保留字段')
+        scan.resolve(r,models)
         if all(row.get('model',{}).get('ordinaryReplacement') for row in models):
             check(not ph,'普通护甲描述不应包含附加物理')
             r,locations=ordinary.unwrap(models,r)
@@ -158,7 +172,13 @@ def prepare(path, work, profile=None, materials=None):
             check(m.get('rig') in ('pose164','legacy') and m.get('schema')==1,
                   '需要 schema 1 的 pose164 或 legacy 人物描述')
     else:
+        scan.resolve(r,[])
         m, ph = ordinary.describe(path,r,locations,warnings,meta=manifest), {}
+    if faces:
+        m['_faces'] = {fid:p for fid,p in faces.items() if ('unit',fid) in r}
+        check(m['_faces'],'HD2FF 表情包与当前人物的 Unit ID 不匹配')
+        m['_face_pack'] = face
+        warnings.append(f"已匹配 {len(m['_faces'])} 份 HD2FF 表情配置。")
     m['_metadata_root']=owner
     if materials:
         m['_material_pack'],m['_extra_count'] = materials,imported
@@ -236,7 +256,7 @@ def inspection(prepared):
 
 
 def features(m):
-    return dict(morph=bool(m['model'].get('morph')), equipment_sockets=bool(m.get('equipmentSockets')),
+    return dict(morph=bool(m['model'].get('morph') or m.get('_faces')), equipment_sockets=bool(m.get('equipmentSockets')),
                 author_grips=bool(m.get('authorGrips')), per_unit_pose=bool(m.get('unitPose')),
                 external_resources=m.get('_extra_count',0))
 
@@ -320,7 +340,7 @@ def publish(staged, dest, force):
 
 
 def build(args,work,prepared=None):
-    prepared = prepared or prepare(args.input,work,getattr(args,'profile',None),getattr(args,'materials',None))
+    prepared = prepared or prepare(args.input,work,getattr(args,'profile',None),getattr(args,'materials',None),getattr(args,'face',None))
     prepared = settings(prepared,args)
     source,r,m,ph = prepared
     plan = m['_plan']
@@ -330,7 +350,7 @@ def build(args,work,prepared=None):
     dry = getattr(args,'check',False)
     dest = args.output or args.input.with_name(args.input.stem+'-Palworld.zip')
     if not dry:
-        for protected in (args.input,getattr(args,'profile',None),args.solver,m.get('_material_pack')):
+        for protected in (args.input,getattr(args,'profile',None),args.solver,m.get('_material_pack'),m.get('_face_pack')):
             check(not protected or dest.resolve()!=protected.resolve(), '输出不能覆盖输入文件或配置')
         check(dest.suffix.lower()=='.zip','请使用 .zip 后缀')
         check(args.force or not dest.exists(),f'{dest} 已存在，指定新文件名或添加 --force')
@@ -396,7 +416,18 @@ def build(args,work,prepared=None):
                 effects=dict(effects),material_map=decisions,
                 options=selected_options, selected_only=plan['selected_only'], features=features(m),
                 overrides={k:v for k,v in m['_profile'].items() if k in ('unit_map','bone_map','materials','omit_units') and v})
+    if m.get('_faces') and not set(m['_faces']).intersection(components):
+        warnings.append('当前选择未包含表情包匹配的头部。请核对头部方案和差分。')
+    if meta.get('expressions'):
+        spec=meta['expressions']
+        report['expressions']=dict(channels=[c['id'] for c in spec['channels']],
+                                   blink=spec['blink'],units=list(spec['units']),
+                                   stock_materials=m.get('_native_aliases',{}))
+        if 'max_morph_error_mm' in geometry:
+            warnings.append(f"形态键使用辅助骨骼，单通道顶点最大近似误差 {geometry['max_morph_error_mm']:.3f} mm（原骨架）。法线沿用绑定网格。")
     if meta['profiles']:
+        report['garment_rules'] = sum(len(p['definition']['rules']) for p in meta['profiles'])
+        report['dynamic_colliders'] = sum(len(p['definition'].get('dynamic',[])) for p in meta['profiles'])
         report['physics_hz'] = sorted({round(1/p['definition'].get('fixed_dt',1/60),4)
                                        for p in meta['profiles']})
     if '_stock' in m:
@@ -456,12 +487,9 @@ def build(args,work,prepared=None):
         local=RUNTIME/'ias_solver.lua'
         if args.solver:
             code=solver(args.solver)
-        elif local.exists():
-            code=local.read_text(encoding='utf-8')
         else:
-            path=next((ROOT/'local'/'inputs').glob('IAS-MDL*.zip'),None)
-            check(path,'需要 IAS 物理源码包，使用 --solver 或 --no-physics')
-            code=solver(path)
+            check(local.is_file(),'缺少内置求解器，请检查安装或通过 --solver 指定 IAS 2.2.1 源码包')
+            code=local.read_text(encoding='utf-8')
         (scripts/'ias_solver.lua').write_text(code,encoding='utf-8',newline='\n')
     for name in ('main.lua','ias_window.lua'):
         shutil.copyfile(RUNTIME/name,scripts/name)
@@ -548,6 +576,7 @@ def main(argv=None):
     mode.add_argument('--check',action='store_true',help='验证所选方案的网格、骨架、差分与材质绑定，不烘焙贴图')
     mode.add_argument('--stock-rigs',action='store_true',help='校验内置 HD2 骨架库并显示覆盖率，无需输入人物包')
     parser.add_argument('-o','--output',type=Path,help='安装 ZIP 的输出位置')
+    parser.add_argument('--face',type=Path,help='独立的 HD2FF FaceProfile 表情补丁包')
     parser.add_argument('--materials',type=Path,help='补充作者独立的材质包，接受 .zip、.7z 或目录')
     parser.add_argument('--profile',type=Path,help='使用 UTF-8 JSON 修复配置')
     parser.add_argument('--body',help='身体方案 ID。普通护甲以此为初始套装，配合 --selected-only 可只导出这一套')
@@ -564,11 +593,11 @@ def main(argv=None):
     if args.gui or not argv:
         if any((args.output,args.list,args.check,args.option,args.body,args.head,args.scale is not None,
                 args.no_physics,args.selected_only,args.force,args.solver,args.json)):
-            parser.error('图形界面可接受人物包路径、--profile 和 --materials')
+            parser.error('图形界面可接受人物包路径、--profile、--materials 和 --face')
         from window import run
-        return run(prepare,build,source=args.input,profile=args.profile,materials=args.materials)
+        return run(prepare,build,source=args.input,profile=args.profile,materials=args.materials,face=args.face)
     if args.stock_rigs:
-        if (args.input is not None or args.materials is not None or args.profile is not None
+        if (args.input is not None or args.face is not None or args.materials is not None or args.profile is not None
                 or args.output is not None or args.body is not None or args.head is not None
                 or args.option or args.scale is not None or args.no_physics or args.selected_only
                 or args.solver or args.force):

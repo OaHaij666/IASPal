@@ -37,13 +37,14 @@ def open_folder(folder):
 
 
 class Window:
-    def __init__(self, root, prepare, build, source=None, profile=None, materials=None):
+    def __init__(self, root, prepare, build, source=None, profile=None, materials=None, face=None):
         self.root, self.prepare, self.build = root, prepare, build
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.busy = self.closing = False
         self.prepared = self.temp = self.input = self.result = None
         self.profile = Path(profile) if profile else None
         self.materials = Path(materials) if materials else None
+        self.face = Path(face) if face else None
         self.notice = ''
         self.lockable = []
         self.physics, self.selected_only = tk.BooleanVar(), tk.BooleanVar()
@@ -131,9 +132,11 @@ class Window:
         self.profile_btn.pack(side='right')
         self.materials_btn = self.button(row, '补充材质包', self.pick_materials, 'Link.TButton')
         self.materials_btn.pack(side='right')
+        self.face_btn = self.button(row, '补充表情包', self.pick_face, 'Link.TButton')
+        self.face_btn.pack(side='right')
 
     def _fit_header(self, event):
-        if event.width < self.px(810):
+        if event.width < self.px(940):
             self.tagline.pack_forget()
         elif not self.tagline.winfo_manager():
             self.tagline.pack(side='left', padx=self.px(16))
@@ -232,16 +235,17 @@ class Window:
         self.button(row, '选择目录…', lambda: self.pick(True)).pack(side='left', padx=self.px(6))
         self.lockable.extend(row.winfo_children())
         self._message('仅支持 HD2 原版材质。离线转换无需 Blender 或 UE，游戏内需要 UE4SS。')
-        if self.profile or self.materials:
+        if self.profile or self.materials or self.face:
             self._message(self._extras(), TEAL)
 
     def _extra_buttons(self):
         self.profile_btn.configure(text='移除修复配置' if self.profile else '导入修复配置')
+        self.face_btn.configure(text='移除表情包' if self.face else '补充表情包')
         self.materials_btn.configure(text='移除材质包' if self.materials else '补充材质包')
 
     def _extras(self):
         return '    /    '.join(f'{role}   {file.name}' for role, file in
-                              [('材质包', self.materials), ('修复配置', self.profile)] if file)
+                              [('表情包', self.face), ('材质包', self.materials), ('修复配置', self.profile)] if file)
 
     def pick(self, folder=False):
         if self.busy:
@@ -256,6 +260,22 @@ class Window:
                 ('HD2 人物包', ('*.7z', '*.zip', '*.7Z', '*.ZIP', '*.patch_*')), ('全部文件', '*')])
         if name:
             self.load(Path(name))
+
+    def pick_face(self):
+        if self.busy:
+            return
+        if self.face:
+            self.face = None
+        else:
+            name = filedialog.askopenfilename(parent=self.root, title='选择 HD2FF FaceProfile 表情包',
+                filetypes=[('表情包', ('*.7z', '*.zip', '*.7Z', '*.ZIP', '*.patch_*'))])
+            if not name:
+                return
+            self.face = Path(name)
+        if self.input:
+            self.load(self.input)
+        else:
+            self.welcome()
 
     def pick_materials(self):
         if self.busy:
@@ -295,7 +315,7 @@ class Window:
             return
         # An optional patch and repair profile belong to one source only.
         if self.input and Path(source) != self.input:
-            self.materials = self.profile = None
+            self.materials = self.profile = self.face = None
         self.prepared = None
         self.input = Path(source)
         if self.temp:
@@ -305,6 +325,8 @@ class Window:
         self.welcome()
         self._message('正在读取人物包，分析骨架与差分…', TEAL)
         def analyze():
+            if self.face:
+                return self.prepare(self.input, work, self.profile, self.materials, self.face)
             if self.materials:
                 return self.prepare(self.input, work, self.profile, self.materials)
             if self.profile:
@@ -475,7 +497,7 @@ class Window:
         return SimpleNamespace(input=self.input, output=None, body=body, head=head,
             option=[k+'='+v for k, v, enabled in zip(self.groups, choices, self.enabled) if enabled],
             no_physics=not self.physics.get(), selected_only=self.selected_only.get(),
-            scale=scale, solver=None, profile=self.profile, materials=self.materials,
+            scale=scale, solver=None, profile=self.profile, materials=self.materials, face=self.face,
             force=True, list=False,
             progress=lambda _: None)
 
@@ -528,7 +550,7 @@ class Window:
             self._message(str(warnings[0])[:48], AMBER, '\n\n'.join(warnings))
         elif summary:
             self._message(summary, TEAL, '按原包材质统计。发光、裁剪、半透明和流光使用帕鲁材质近似。')
-        elif self.profile or self.materials:
+        elif self.profile or self.materials or self.face:
             self._message(self._extras(), TEAL)
         else:
             self._message('可以导出。材质效果按贴图和参数自动匹配，详情见诊断。')
@@ -547,7 +569,7 @@ class Window:
             return
         target = Path(name)
         if target.suffix.lower() != '.json' or target.resolve() in (
-                p.resolve() for p in (self.input, self.profile, self.materials) if p):
+                p.resolve() for p in (self.input, self.profile, self.materials, self.face) if p):
             self._message('请选择单独的 .json 文件，保留原包和修复配置。', RED)
             return
         self.folder.grid_remove()
@@ -579,6 +601,9 @@ class Window:
             filetypes=[('ZIP 安装包', '*.zip')])
         if not target:
             return
+        if self.face and self.face.resolve() == Path(target).resolve():
+            self._message('请选择单独的安装包路径，保留原始表情包。', RED)
+            return
         if self.materials and self.materials.resolve() == Path(target).resolve():
             self._message('请选择单独的安装包路径，保留原始材质包。', RED)
             return
@@ -595,6 +620,8 @@ class Window:
             self.folder.grid(row=0, column=2)
             summary = (f"已导出   {report['bones']} 根骨骼  ·  {report['materials']} 组材质"
                        f"  ·  {report['chains']} 条物理链")
+            if report.get('expressions'):
+                summary += f"  ·  {len(report['expressions']['channels'])} 个表情通道"
             self._message(summary, TEAL, target + '\n\n退出游戏，把 ZIP 中的 Pal 目录合并到游戏根目录。'
                           '需要 UE4SS。进入单机世界后，按 F4 打开衣橱。\n\n' +
                           '\n\n'.join(report.get('warnings', [])))
@@ -625,7 +652,7 @@ class Window:
     def _lock(self, busy):
         self.busy = busy
         self._extra_buttons()
-        for widget in [self.materials_btn, self.profile_btn, self.save, self.new,
+        for widget in [self.face_btn, self.materials_btn, self.profile_btn, self.save, self.new,
                        self.directory, *self.lockable]:
             widget.state(['disabled' if busy else '!disabled'])
         if busy:
@@ -677,10 +704,10 @@ class Window:
         self.root.destroy()
 
 
-def run(prepare, build, source=None, profile=None, materials=None):
+def run(prepare, build, source=None, profile=None, materials=None, face=None):
     if sys.platform == 'win32':
         import ctypes
         ctypes.windll.user32.SetProcessDPIAware()
     root = tk.Tk()
-    Window(root, prepare, build, source, profile, materials)
+    Window(root, prepare, build, source, profile, materials, face)
     root.mainloop()

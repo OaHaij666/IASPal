@@ -6,5 +6,9 @@ python="${PYTHON:-python3}"
 "$python" -m unittest discover -s tests/python
 "$python" -m unittest discover -s tools/stock-rigs
 luajit tests/lua/test_panel.lua
+luajit tests/lua/test_expressions.lua
+luajit tests/lua/test_face_window.lua
 luajit tests/lua/test_palettes.lua "$@"
-if [[ $# == 1 ]]; then luajit tests/lua/test_runtime.lua "$1"; fi
+solver="${1:-runtime/ias_solver.lua}"
+luajit tests/lua/test_runtime.lua "$solver"
+luajit tests/lua/test_garment.lua "$solver"

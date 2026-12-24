@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: PYTHON=/path/to/venv/bin/python bash bundle.sh [IAS-MDL-source.zip]
+# Usage: PYTHON=/path/to/venv/bin/python bash bundle.sh [IAS-2.2.1.zip]
 set -euo pipefail
 if [[ $# == 1 ]]; then set -- "$(realpath -- "$1")"; fi
 cd "$(dirname -- "$0")"

@@ -143,7 +143,7 @@ def archive(root, *, notices=None, inspect_record=None, select_patches=None):
     return resources
 
 # Deliberately limited to the literal syntax emitted by this converter.
-TOKEN = re.compile(r'\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|true|false|[\[\]{},=])')
+TOKEN = re.compile(r'\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|[A-Za-z_][A-Za-z_0-9]*|[\[\]{},=])')
 
 def literal(src, *, declaration=False):
     pos = 0
@@ -161,17 +161,23 @@ def literal(src, *, declaration=False):
         check(depth<64, 'descriptor nesting')
         tok = pop()
         if tok!='{':
+            check(tok in ('true','false') or tok[0] in '-0123456789"', 'expected literal value')
             v = json.loads(tok)
             check(not isinstance(v,float) or math.isfinite(v),'invalid number')
             return v
-        keyed = peek()=='['
+        first = peek()
+        keyed = first=='[' or (first.isidentifier() and first not in ('true','false'))
         out = {} if keyed else []
         while peek()!='}':
             if keyed:
-                pop('[')
-                key = json.loads(pop())
+                if peek()=='[':
+                    pop('[')
+                    key = json.loads(pop())
+                    pop(']')
+                else:
+                    key = pop()
+                    check(key.isidentifier() and key not in ('true','false','nil'), 'invalid literal key')
                 check(isinstance(key,str) and key not in out,'invalid or duplicate key')
-                pop(']')
                 pop('=')
                 out[key] = value(depth+1)
             else:
@@ -200,7 +206,13 @@ def descriptor_tables(resources):
             obj = literal(text[len('return'):])
             check(isinstance(obj,dict) and 'definition' in obj and obj.get('unit') and obj['unit'] not in physics,
                   f'物理描述表 {f} 缺少 definition、unit 或与其他配置重复')
-            physics[obj['unit']] = obj['definition']
+            definition = obj['definition']
+            version = obj.get('version',3 if definition.get('poseVersion')==2 else 1)
+            check(type(version) is int and version in (1,2,3) and
+                  definition.get('poseVersion')==(2 if version==3 else None),'未知的 IAS 物理版本')
+            if 'version' in obj:
+                definition['resourceVersion'] = version
+            physics[obj['unit']] = definition
         else:
             marker = re.search(r'^[ \t]*local\s+model\s*=\s*(?=\{)',text,re.M)
             check(marker,f'无法识别 Lua 资源 {f}，请仅选择一个 IAS 人物的 Addon，移除前置和其他模组')

@@ -50,7 +50,9 @@ end
 local function button(s,text,x,y,w,h,action,base,fg,size)
     local bg=fill(s,x,y,w,h,base or control)
     size=size or 16
-    label(s,text,x+2,y+math.floor((h-size*1.67)/2),w-4,h,size,fg or white,1)
+    if text~='' then
+        label(s,text,x+2,y+math.floor((h-size*1.67)/2),w-4,h,size,fg or white,1)
+    end
     if not action then return end
     local hit=make(s,'CheckBox')
     hit:SetContent(make(s,'Image'))
@@ -83,7 +85,8 @@ end
 
 local function render(s)
     local model=s.read()
-    local groups=model.groups
+    if not model.face then s.face=false end
+    local groups=s.face and model.face or model.groups
     local pages=math.max(1,math.ceil(#groups/rows))
     s.page=math.min(s.page,pages)
     local start=(s.page-1)*rows
@@ -117,13 +120,18 @@ local function render(s)
     button(s,model.name,227,92,339,50,many and 'nextSkin',surface,white,19)
     button(s,'›',571,92,46,50,many and 'nextSkin',many and control or surface,many and white or dim,23)
     fill(s,26,157,w-52,1,control)
-    label(s,'外观差分',28,168,220,36,15,teal)
+    if model.face then
+        button(s,'外观差分',26,163,116,34,'outfits',surface,s.face and dim or teal,14)
+        button(s,'表情',150,163,96,34,'expressions',surface,s.face and teal or dim,14)
+    else
+        label(s,'外观差分',28,168,220,36,15,teal)
+    end
     if pages>1 then
         button(s,'‹',458,164,38,33,'prevPage')
         label(s,s.page..' / '..pages,500,169,70,33,14,dim,1)
         button(s,'›',578,164,38,33,'nextPage')
     else
-        label(s,'点击选项即可切换',275,169,341,36,14,dim,2)
+        label(s,s.face and '点击数值恢复默认' or '点击选项即可切换',275,169,341,36,14,dim,2)
     end
     if count==0 then label(s,'此皮肤没有可切换的差分',29,218,550,48,17,dim) end
     for i=1,count do
@@ -131,10 +139,22 @@ local function render(s)
         local g=groups[index]
         local y=204+65*(i-1)
         fill(s,22,y,w-44,57,surface)
-        label(s,g.title,38,y+14,285,42,16,white)
-        button(s,'‹',331,y+6,44,45,{'option',index,-1},control,white,21)
-        button(s,g.value,380,y+6,188,45,{'option',index,1},color(.018,.125,.15),teal,16)
-        button(s,'›',573,y+6,44,45,{'option',index,1},control,white,21)
+        if s.face and g.fraction then
+            label(s,g.title,38,y+14,217,42,15,white)
+            button(s,g.value,260,y+8,74,41,{'faceSet',g.key},control,teal,14)
+            for step=0,20 do
+                local x=344+13*step
+                local on=step==math.floor(g.fraction*20+.5)
+                button(s,'',x,y+10,12,37,{'faceSet',g.key,step/20},on and teal or control)
+            end
+        else
+            local key=s.face and g.key or index
+            local op=s.face and 'faceOption' or 'option'
+            label(s,g.title,38,y+14,285,42,16,white)
+            button(s,'‹',331,y+6,44,45,{op,key,-1},control,white,21)
+            button(s,g.value,380,y+6,188,45,{op,key,s.face and 0 or 1},color(.018,.125,.15),teal,16)
+            button(s,'›',573,y+6,44,45,{op,key,1},control,white,21)
+        end
     end
     fill(s,26,base+8,w-52,1,control)
     button(s,'动作补偿 '..(model.ik and '开' or '关'),25,base+24,145,45,'ik',control,model.ik and teal or dim,14)
@@ -144,7 +164,8 @@ local function render(s)
     else
         button(s,'惯性 —',329,base+24,147,45,nil,control,dim,14)
     end
-    button(s,'重置差分',483,base+24,140,45,'reset',control,white,14)
+    button(s,s.face and '重置表情' or '重置差分',483,base+24,140,45,
+           s.face and {'faceReset'} or 'reset',control,white,14)
     button(s,model.preview and '退出预览' or '并排预览',25,base+84,220,54,'preview',surface,white,17)
     button(s,model.worn and '恢复原角色' or '应用当前皮肤',254,base+84,369,54,'wear',teal,ink,18)
     s.pages=pages
@@ -223,7 +244,10 @@ function M.tick()
         if b.hit:IsChecked() then
             local action=b.action
             if action=='close' then s.log('Close button'); return M.close() end
-            if action=='prevPage' or action=='nextPage' then
+            if action=='expressions' or action=='outfits' then
+                s.face,s.page=action=='expressions',1
+                render(s)
+            elseif action=='prevPage' or action=='nextPage' then
                 s.page=(s.page-1+(action=='nextPage' and 1 or -1))%s.pages+1
                 render(s)
             else

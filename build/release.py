@@ -96,10 +96,7 @@ def pack_runtime(staging):
     scripts = {}
     for name in ('main.lua','ias_window.lua','ias_solver.lua'):
         data = (internal/"runtime"/name).read_bytes()
-        if name=='ias_solver.lua':
-            if b'function Solver.bindProfile(' not in data:
-                raise ValueError('outdated solver in Windows build')
-        elif data != (ROOT/"runtime"/name).read_bytes():
+        if data != (ROOT/"runtime"/name).read_bytes():
             raise ValueError(f'outdated manager file {name}')
         scripts[root+'Scripts/'+name] = data
     ui=staging/'IASPalUI.pak'
@@ -123,7 +120,8 @@ def pack_skill(staging):
     dest = staging / 'iaspal-repair.zip'
     entry = (source / 'SKILL.md').read_text(encoding='utf-8')
     files = {'SKILL.md': entry.replace('../../docs/', 'references/').encode(),
-             'references/cases.md': (source / 'references/cases.md').read_bytes()}
+             'references/cases.md': (source / 'references/cases.md').read_bytes(),
+             'references/troubleshooting.md': (source / 'references/troubleshooting.md').read_bytes()}
     files.update({'references/' + name: (HERE / name).read_bytes() for name in DOCS})
     with zipfile.ZipFile(dest, 'w') as out:
         for path, data in files.items():

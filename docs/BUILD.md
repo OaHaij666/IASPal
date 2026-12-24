@@ -18,24 +18,24 @@ python converter/convert.py --help
 | assets/templates/templates.zip | 准备 Blender、UE 5.1.1 和 Pillow，执行 `bash tools/ue/build.sh "$(mktemp -d)"`。可设置 BLENDER 和 EDITOR_CMD。该命令会重写模板 |
 | assets/ui/WBP_IASPal.uasset 和 WBP_IASPal.uexp | 在空的 Pal UE 工程执行 tools/ue/window.py，烘焙 /Game/IASPalUI，将成对产物放入该目录 |
 | assets/data/hd2_stock_rigs.json.zlib 和同名元数据 | 按[转换原理](ALGORITHM.md)用对应采集包和 AQ 快照重建。采集前由 tools/stock-rigs/make_targets.py 生成 targets.json |
-| local/inputs/IAS-MDL*.zip | 指定版本的 IAS-MDL 源码归档，两个模块的摘要由 converter/physics_source.py 校验。请只使用有权使用的来源 |
+| runtime/ias_solver.lua | 随源码提供的 IAS 2.2.1 求解器。需要重新生成时可指定对应的 SDK 源码归档，converter/physics_source.py 校验两个模块的摘要 |
 
-Git 不包含上述二进制输入。Linux 不传求解器可构建不内置物理模块的程序。完整的双平台发行流程需要所有输入。
+使用仓库内的预编译模板、界面、骨架索引和物理脚本即可打包两端程序。修改 UE 资产或采集索引时再按上表重建。
 
 ## 回归和打包
 
 ```bash
 bash build/test.sh
-bash build/bundle.sh local/inputs/IAS-MDL*.zip
-bash build/bundle_windows.sh local/inputs/IAS-MDL*.zip
+bash build/bundle.sh
+bash build/bundle_windows.sh
 bash build/test.sh dist/windows-x64/_internal/runtime/ias_solver.lua
 python build/release.py
 (cd dist && sha256sum -c SHA256SUMS.txt)
 ```
 
-每次只传一个物理源码包。Windows 跨平台构建脚本使用独立的 Wine 前缀，会下载并校验 Python 安装组件和依赖。原生 Windows 构建见 build/windows.spec 顶部说明。仅运行源码时可使用 `--solver` 指定物理归档。
+两个打包脚本均可在命令末尾附加一个 IAS 2.2.1 SDK 源码 ZIP 路径，替换默认的仓库求解器。发布时会校验全部 Lua 与 runtime/ 一致。Windows 跨平台构建脚本使用独立的 Wine 前缀，会下载并校验 Python 安装组件和依赖。原生 Windows 构建见 build/windows.spec 顶部说明。仅运行源码时可使用 `--solver` 指定物理归档。
 
-测试脚本默认运行转换器与采集器的 Python 用例，以及 Lua 衣橱和骨架测试。提供受信任的求解器路径后还会验证惯性和物理步进。实际游戏画面、动作接缝和连续换肤仍需单独验证。
+测试脚本默认运行转换器与采集器的 Python 用例，以及 Lua 衣橱和骨架测试。默认验证仓库求解器的惯性、动态碰撞、衣物曲线、多部件和表情时序。也可显式传入打包后的求解器路径。实际游戏画面、动作接缝和连续换肤仍需单独验证。
 
 ## 发行清单
 

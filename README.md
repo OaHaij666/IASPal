@@ -2,7 +2,7 @@
 
 把《绝地潜兵 2》（Helldivers 2）的人物模组带进《幻兽帕鲁》。IASPal 将 IAS 角色包和普通护甲替换模组转换成可安装的皮肤。进入单机世界后，按 **F4** 就能换角色、切换服装和配饰，或调整头发与衣物的摆动。
 
-**[下载 Windows x64 版](https://github.com/OaHaij666/IASPal/releases/download/v0.1.0-beta/IASPal-windows-x64.zip) · [下载 Linux x64 版](https://github.com/OaHaij666/IASPal/releases/download/v0.1.0-beta/IASPal-linux-x64.tar.gz) · [全部版本与更新包](https://github.com/OaHaij666/IASPal/releases)**
+**[下载 Windows x64 版](https://github.com/OaHaij666/IASPal/releases/download/v0.2.0-beta/IASPal-windows-x64.zip) · [下载 Linux x64 版](https://github.com/OaHaij666/IASPal/releases/download/v0.2.0-beta/IASPal-linux-x64.tar.gz) · [全部版本与更新包](https://github.com/OaHaij666/IASPal/releases)**
 
 ## 第一次使用
 
@@ -13,7 +13,7 @@
 3. **导出安装包。** 选择初始外观，点击「导出安装包」。想在游戏里切换其他外观，请保持「仅导出当前组合」未勾选。
 4. **安装并打开衣橱。** 退出游戏，把导出 ZIP 里的 `Pal` 文件夹合并到游戏根目录下已有的 `Pal` 文件夹。进入单机世界，按 **F4** 打开衣橱。
 
-首次导出的皮肤包已包含衣橱。已有用户可以单独下载[运行时更新包](https://github.com/OaHaij666/IASPal/releases/download/v0.1.0-beta/IASPal-runtime-update.zip)，保留已安装的皮肤。详见[安装、更新与卸载](docs/INSTALL.txt)。
+首次导出的皮肤包已包含衣橱。已有用户可以单独下载运行时更新包，保留已安装的皮肤。[下载运行时更新包](https://github.com/OaHaij666/IASPal/releases/download/v0.2.0-beta/IASPal-runtime-update.zip) · [安装、更新与卸载](docs/INSTALL.txt)
 
 ## 在衣橱里能做什么
 
@@ -36,7 +36,9 @@
 
 支持带静态人物描述的 IAS 2.x 纯 Patch 和使用原版骨架的普通人物护甲包。遇到包含多个独立人物的合集，请先解开外层压缩包，按人物分别转换。
 
-转换器支持已识别的 HD2 原版材质。包含自定义 Shader 的包会被拒绝，请选择作者提供的原版材质版本。透明、发光和流光效果可能与原作有差异。HD2FF 动态表情暂未支持。
+支持 IAS 2.2.1 的头发与衣物物理、衣物驱动、形态键和自动眨眼。独立 HD2FF FaceProfile 可通过「补充表情包」或 `--face` 加载。进入单机世界按 F4 打开「表情」调节。旧皮肤需要重新转换才能获得之前未导出的数据。
+
+IAS 原生形态键会在确认原版底材后以辅助骨骼近似顶点位移，法线沿用原网格。皮肤作者单独编写的 Shader、AQ Ultra 和独立着色器库仍会导致整包拒绝。透明、发光和流光效果可能与原作有差异。
 
 - 转换失败时，点击「导出诊断」，查看[用户手册与 CLI 参数](docs/README.md)，或配合 [iaspal-repair Skill](skills/iaspal-repair/SKILL.md) 排查。
 - 连续切换皮肤时曾出现卡死。若遇到此问题，请保留本次的 `UE4SS.log`，在 [Issues](https://github.com/OaHaij666/IASPal/issues) 中注明切换前后的皮肤、差分和物理设置。

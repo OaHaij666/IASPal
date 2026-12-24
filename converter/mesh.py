@@ -3,6 +3,7 @@ from collections import defaultdict
 import numpy as np
 from ias_read import check, num, read, offsets
 import ias_materials
+import expressions
 import ordinary
 from source_model import SourceModel
 
@@ -112,7 +113,7 @@ def influences(fields,formats,part,remap,real,bone_count,stats):
     return joints,quantized
 
 
-def stream(unit,p,sections,sk,*,payload=None,stats=None,positions_only=False):
+def stream(unit,p,sections,sk,*,payload=None,stats=None,positions_only=False,morph=None):
     d,g = unit.data,unit.payload() if payload is None else payload
 
     def record(field,index,minimum):
@@ -149,8 +150,9 @@ def stream(unit,p,sections,sk,*,payload=None,stats=None,positions_only=False):
         formats[kind,channel] = fmt
         off += item.itemsize*width
     check(off==stride and all((k,0) in fields for k in (0,1,4,6,7)), 'unsupported skin layout')
+    capacity = expressions.layout(formats,stride)
     check(formats[0,0] in (2,3,34,35) and formats[1,0] in (2,3,21,30,34,35)
-          and formats[4,0] in (1,33), 'unsupported position, normal or UV layout')
+          and (formats[4,0] in (1,33) or capacity), 'unsupported position, normal or UV layout')
     if not positions_only:
         check({ch for k,ch in fields if k==6} == {ch for k,ch in fields if k==7},
               'missing joint or weight channel')
@@ -181,7 +183,7 @@ def stream(unit,p,sections,sk,*,payload=None,stats=None,positions_only=False):
             yield (pos@basis.T + transform[:3,3])*AXIS
             continue
         normal = unpack_normals(fields[1,0][part])
-        uv = fields[4,0][part].astype('f')
+        uv = fields[4,0][part,:2].astype('f')
         pos = (pos@basis.T + transform[:3,3]).astype('f')*AXIS
         normal = norm(normal@inverse).astype('f')*AXIS
         check(np.isfinite(pos).all() and np.isfinite(uv).all() and np.isfinite(normal).all()
@@ -206,7 +208,14 @@ def stream(unit,p,sections,sk,*,payload=None,stats=None,positions_only=False):
             if stats is not None:
                 stats['embedded_markers']=stats.get('embedded_markers',0)+int(markers.sum())
         joints,weights = influences(fields,formats,part,remap,real,len(sk),stats)
-        yield mid,pos,normal,uv,faces,joints,weights
+        row = mid,pos,normal,uv,faces,joints,weights
+        if morph is not None:
+            delta = None
+            if mid in morph['materials']:
+                check(capacity, '缺少 IAS 扩展顶点数据')
+                delta = expressions.payload(fields,part,capacity,basis)
+            row += (delta,)
+        yield row
 
 def compact_palette(bones, profiles, bins, anchors):
     """Keep unweighted simulation branches in Lua when the render palette is full.
@@ -326,11 +335,11 @@ def split_units(units,bones,anchor_names):
     return result
 
 
-def unit_streams(unit,source,stats):
+def unit_streams(unit,source,stats,morph=None):
     payload = unit.payload()
     for p,draws in source.meshes:
         if source.raw_nodes is None:
-            yield from stream(unit,p,draws,source.nodes,payload=payload,stats=stats)
+            yield from stream(unit,p,draws,source.nodes,payload=payload,stats=stats,morph=morph)
             continue
         for mid,pos,no,uv,faces,j,w in stream(unit,p,draws,source.raw_nodes,payload=payload,stats=stats):
             pos,no = ordinary.rebind(source.raw_nodes,source.nodes,j,w,pos,no,AXIS,stats)
@@ -362,6 +371,13 @@ def build(r,model,physics,chosen,scale=None,*,split=False,material_rules=None,ma
         names = [aliases.get(b['name'],b['name']) for b in sk]
         check(names.count('root')==1, f'{fid} 需要唯一的 root 骨骼')
         root = names.index('root')
+        # Local outputs belong to the Unit, even when another part exports
+        # the same names and bind matrices. IAS can share simulations without
+        # sharing their final bone writes. Keep common animation anchors global.
+        private = {row[0]-1 for row in physics.get(fid,{}).get('localBones',[])}
+        face = model.get('_faces',{}).get(fid)
+        if face:
+            private.update(row['index']-1 for row in face['nodes'])
         mapping,visiting = {},set()
         def joint(i):
             if i in mapping: return mapping[i]
@@ -372,22 +388,27 @@ def build(r,model,physics,chosen,scale=None,*,split=False,material_rules=None,ma
             par = 0 if i==root else joint(row['parent'])
             mat = np.array(row['global_bind']).reshape(4,4).T
             point = mat[:3,3]*AXIS
-            if name not in by_name:
-                by_name[name] = len(bones)+1
+            if row['parent'] in private and i!=root:
+                private.add(i)
+            if name in required or name in ('root','boss','hips','spine1','spine2','chest','neck','head'):
+                private.discard(i)
+            key = (fid,i) if i in private else name
+            if key not in by_name:
+                by_name[key] = len(bones)+1
                 bones.append(dict(name=name,parent=par,p=point.tolist(),q=quaternion(mat)))
             else:
-                old = bones[by_name[name]-1]
+                old = bones[by_name[key]-1]
                 check(old['parent']==par and np.allclose(old['p'],point,atol=.0005) and
                       abs(np.dot(old['q'],quaternion(mat)))>.9999, f'incompatible shared joint {name}')
             visiting.remove(i)
-            mapping[i] = by_name[name]
+            mapping[i] = by_name[key]
             return mapping[i]
         for i,name,*_ in model['profiles'][fid]:
             check(sk[i-1]['name']==name,'invalid animation profile')
             if names[i-1] in ('root','boss','hips','spine1','spine2','chest','neck','head'): joint(i-1)
         if fid in physics:
             ph = physics[fid]
-            check(ph['count']==len(sk) and not ph.get('rules'),'unsupported physics profile')
+            check(ph['count']==len(sk),'unsupported physics profile')
             needed = set(ph['sources'])
             for i,parent,_,_,_,name,*_flags in ph['localBones']:
                 check(sk[i-1]['name']==name and sk[i-1]['parent']==parent-1,'invalid physics hierarchy')
@@ -395,8 +416,20 @@ def build(r,model,physics,chosen,scale=None,*,split=False,material_rules=None,ma
             for c in ph['cols']: needed.update(c[:2])
             for c in ph['chains']:
                 for j in c['j']: needed.update(j[0])
-            profiles.append(dict(fid=fid,ids=[[i,joint(i-1)] for i in sorted(needed)],definition=ph))
-        for mid,pos,no,uv,faces,joints,w in unit_streams(unit,source,stats):
+            for rule in ph['rules']:
+                for pair in rule['inputs']:
+                    needed.update(pair[:2])
+                if 'target' in rule:
+                    needed.add(rule['target'])
+            parents = [0 if i==root else b['parent']+1 for i,b in enumerate(sk)]
+            profiles.append(dict(fid=fid,ids=[[i,joint(i-1)] for i in sorted(needed)],
+                                 parents=parents,definition=ph))
+        if face:
+            for i,shifts in expressions.face_bones(face,sk):
+                bones[joint(i)-1].setdefault('expressions',{})[fid]=shifts
+        morph = (model['model'].get('morph') or {}).get('profiles',{}).get(fid)
+        helpers = {}
+        for mid,pos,no,uv,faces,joints,w,*extra in unit_streams(unit,source,stats,morph):
             sections += 1
             lut = np.zeros(len(sk),dtype='i4')
             for i in np.unique(joints[w>0]):
@@ -405,6 +438,8 @@ def build(r,model,physics,chosen,scale=None,*,split=False,material_rules=None,ma
                     weighted[fid].add(names[i])
             palette = lut[joints]
             palette[w==0]=0
+            if extra and extra[0] is not None:
+                expressions.bind_native(fid,morph['controls'],extra[0],palette,w,bones,stats,helpers)
             mat = assets.recipe(mid)
             if material_report is not None:
                 material_report[mid] = assets.decisions[mid]
@@ -452,6 +487,9 @@ def build(r,model,physics,chosen,scale=None,*,split=False,material_rules=None,ma
         else:
             result.append(part)
     meta=dict(bones=bones,profiles=profiles,scale=scale,geometry=stats)
+    spec = expressions.declaration(model,chosen.values())
+    if spec:
+        meta['expressions'] = spec
     if weighted:
         meta['_weighted'] = weighted
     anchors = required | {'root','head','hips'}

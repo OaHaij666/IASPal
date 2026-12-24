@@ -406,7 +406,7 @@ local function configurePhysics(s,selected)
     local samples={}
     for _,profile in ipairs(avatar.profiles) do
         if not profile.fid or selected[profile.fid] then
-            local sim={ids={},input={},names={},definition=profile.definition,fid=profile.fid}
+            local sim={ids={},input={},names={},definition=profile.definition,fid=profile.fid,parents=profile.parents}
             for _,row in ipairs(profile.ids) do
                 local i,b=row[1],s.links[row[2]]
                 if not samples[b] then
@@ -423,7 +423,151 @@ local function configurePhysics(s,selected)
             s.sim[#s.sim+1]=sim
         end
     end
+    table.sort(s.sim,function(a,b) return (a.fid or '')<(b.fid or '') end)
     log(('bound %d bones, %d physics profiles'):format(#s.links,#s.sim))
+end
+
+-- Each skin remembers its own manual settings. Build the visible channel
+-- list only when the outfit changes. Inactive variants have no say in a pose.
+local function faceState(a)
+    if not a.expressions then return end
+    if a.faceState then return a.faceState end
+    local d=a.expressions
+    local g={keys={},byId={},time=0,phase=0,interval=3.8,duration=.16,eyes=d.automatic,idle=d.idle}
+    local seen={}
+    for _,c in ipairs(d.channels) do
+        local sig=c.source_object and c.id or ('%.17g/%.17g/%.17g'):format(c.min,c.max,c.default)
+        local same=seen[c.name] or {}
+        seen[c.name]=same
+        local k=same[sig]
+        if not k then
+            k={id=c.id,name=c.name,value=c.default,default=c.default,min=c.min,max=c.max,
+               baseline=c.baseline or 0,scale=c.scale or 1,group=c.group,mode=c.mode,
+               threshold=c.threshold,bias=c.eye_bias,source=c.source_object}
+            k.mouth=c.name:lower():match('^mouth_[aiueo]$') and c.default==0 and c.min<=0 and c.max>=1
+            if next(same) then
+                for _,old in pairs(same) do old.distinct=true end
+                k.distinct=true
+            end
+            same[sig]=k
+            g.keys[#g.keys+1]=k
+        end
+        g.byId[c.id]=k
+    end
+    g.blink=g.byId[d.blink]
+    a.faceState=g
+    return g
+end
+
+local function visibleFace(a)
+    local g=faceState(a)
+    if not g then return end
+    local selected={}
+    for _,fid in pairs(a.chosen or {}) do selected[fid]=true end
+    for _,k in ipairs(g.keys) do k.visible=false end
+    for fid,ids in pairs(a.expressions.units) do
+        if selected[fid] then
+            for _,id in ipairs(ids) do g.byId[id].visible=true end
+        end
+    end
+    g.visible,g.mouths={},{}
+    for _,k in ipairs(g.keys) do
+        if k.visible then
+            g.visible[#g.visible+1]=k
+            if k.mouth then g.mouths[#g.mouths+1]=k end
+        end
+    end
+    g.hasBlink=g.blink and g.blink.visible
+    return g
+end
+
+local function configureFace(s,selected)
+    local g=visibleFace(avatar)
+    if not g then return end
+    s.face,s.movers=g,{}
+    local factor=avatar.scale*100
+    for i,row in ipairs(avatar.bones) do
+        if row.expressions then
+            local b=s.links[i]
+            b.neutral=b.neutral or b.offset
+            b.offset=b.neutral
+            local moves={}
+            for fid,shifts in pairs(row.expressions) do
+                if selected[fid] then
+                    for key,v in pairs(shifts) do
+                        moves[#moves+1]={g.byId[key],factor*v[1],factor*v[2],factor*v[3]}
+                    end
+                end
+            end
+            if #moves>0 then
+                b.offset=zeroVector()
+                s.movers[#s.movers+1]={bone=b,moves=moves}
+            end
+        end
+    end
+end
+
+local function animateFace(s,dt)
+    local g=s.face
+    if not g then return end
+    local eye,lip,amount
+    if g.hasBlink and g.eyes then
+        g.phase=(g.phase+dt)%g.interval
+        local k=g.blink
+        if k.value==k.default and g.phase<g.duration then
+            eye=k.default+(k.max-k.default)*math.sin(g.phase*math.pi/g.duration)
+        end
+    end
+    if g.idle and #g.mouths>0 then
+        g.time=g.time+dt
+        local phase=g.time%2.7
+        if phase<.6 then
+            lip=g.mouths[1+math.floor(g.time/2.7)%#g.mouths]
+            for _,k in ipairs(g.mouths) do if k.value~=0 then lip=nil end end
+            amount=.06*math.sin(phase*math.pi/.6)^2
+        end
+    end
+    local bias=0
+    for _,k in ipairs(g.visible) do
+        local v=(k==g.blink and eye) or (k==lip and amount) or k.value
+        if k.mode=='BINARY' then v=v>=(k.threshold or .5) and 1 or 0 end
+        k.weight=(v-k.baseline)/k.scale
+        if k.bias then bias=math.max(bias,v*k.bias) end
+    end
+    if g.hasBlink and g.blink.value==g.blink.default and bias>0 then
+        g.blink.weight=math.max(g.blink.weight,bias)
+    end
+    for _,row in ipairs(s.movers) do
+        local b=row.bone
+        local x,y,z=b.neutral.X,b.neutral.Y,b.neutral.Z
+        for _,move in ipairs(row.moves) do
+            local w=move[1].weight
+            x,y,z=x+w*move[2],y+w*move[3],z+w*move[4]
+        end
+        b.offset.X,b.offset.Y,b.offset.Z=x,y,z
+    end
+end
+
+-- Unsimulated children of a driven bone (including morph helpers) keep
+-- this frame's animated local pose under the final simulated parent. These
+-- writes must not leak back into the next input sample.
+local function followSimulated(s)
+    if not s.physicsEnabled or #s.sim==0 then return end
+    local turn,inverse,offset={},{},zeroVector()
+    for _,b in ipairs(s.links) do
+        local parent=b.parent
+        if parent and parent.simFrame==s.frames and b.simFrame~=s.frames and not b.src then
+            local r=parent.final
+            inverse.X,inverse.Y,inverse.Z,inverse.W=-r.X,-r.Y,-r.Z,r.W
+            product(turn,parent.simR,inverse)
+            offset.X,offset.Y,offset.Z=b.p.X-parent.p.X,b.p.Y-parent.p.Y,b.p.Z-parent.p.Z
+            b.simP=b.simP or zeroVector()
+            b.simR=b.simR or {}
+            composePoint(b.simP,parent.simP,turn,offset)
+            product(b.simR,turn,b.final)
+            b.simFrame=s.frames
+        end
+    end
 end
 
 local function forward(list)
@@ -452,6 +596,7 @@ local function animate(s,dt)
         end
         product(src.delta,t.Rotation,src.inv)
     end
+    animateFace(s,dt)
     forward(s.pre)
     adjust(s,dt)
     forward(s.post)
@@ -494,12 +639,28 @@ local function simulate(s,dt)
     local scope={}
     for _,sim in ipairs(s.sim) do
         if not sim.state then
-            sim.state=solver.bindProfile(sim.definition,sim.input,sim.names,sim.fid)
+            sim.state=solver.bindProfile(sim.definition,sim.input,sim.names,sim.fid,sim.parents,sim.definition.resourceVersion)
         end
+        local def=sim.definition
+        if def.links then
+            if scope.linked then scope.components=true end
+            scope.linked=true
+        elseif def.shareable then
+            for _,chain in ipairs(def.chains) do
+                local key=chain.shareKey
+                if key then
+                    if scope[key]==nil then scope[key]=false
+                    else scope[key],scope.paired=true,true end
+                end
+            end
+        end
+    end
+    for _,sim in ipairs(s.sim) do
         local state=sim.state
         if reset then state.previous=nil end
         local before=state.resets
-        state.step(state,dt,sim.definition.shareable and scope or nil)
+        state.step(state,dt,(scope.paired or scope.components) and
+                   (sim.definition.shareable or sim.definition.links) and scope or nil)
         s.steps=s.steps+state.ticks
         s.resets=(s.resets or 0)+state.resets-before
         for i,o in pairs(state.written) do
@@ -585,6 +746,7 @@ local function pose(s)
         log('Physics disabled: '..tostring(why))
         s.physicsEnabled=false
     end
+    followSimulated(s)
     commit(s)
     s.frames=s.frames+1
     if s.frames==1 or s.frames==60 or s.frames%600==0 then
@@ -601,13 +763,12 @@ local function pose(s)
     end
 end
 
-local resourceCache={}
-local function resource(name,directory)
+local function resource(cache,name,directory)
     local path='/Game/'..(directory or avatar.directory)..'/'..name..'.'..name
-    if resourceCache[path] and valid(resourceCache[path]) then return resourceCache[path] end
+    if valid(cache[path]) then return cache[path] end
     local obj=asset(path)
     assert(valid(obj),'missing '..path)
-    resourceCache[path]=obj
+    cache[path]=obj
     return obj
 end
 -- These cooked permutations belong to the base game. Resolve them per effect
@@ -619,20 +780,19 @@ local parents={
     glass='/Game/Pal/Material/Character/Common/MI_PalLitJewel',
     flow='/Game/Pal/Effect/Material/M_Cloud'
 }
-local function materialParent(kind)
+local function materialParent(cache,kind)
     local path=parents[kind]
     if not path then return nil end
-    if not valid(resourceCache[path]) then
-        resourceCache[path]=nil
-        local ok,obj=pcall(asset,path..'.'..path:match('[^/]+$'))
-        if ok and valid(obj) then resourceCache[path]=obj end
-    end
-    return resourceCache[path]
+    if valid(cache[path]) then return cache[path] end
+    local ok,obj=pcall(asset,path..'.'..path:match('[^/]+$'))
+    if not ok or not valid(obj) then return nil end
+    cache[path]=obj
+    return obj
 end
 
-local function bindMaterial(mat,row,fx,directory)
+local function bindMaterial(cache,mat,row,fx,directory)
     local function texture(param,name)
-        if name then mat:SetTextureParameterValue(FName(param),resource(name,directory)) end
+        if name then mat:SetTextureParameterValue(FName(param),resource(cache,name,directory)) end
     end
     local function scalar(param,value)
         mat:SetScalarParameterValue(FName(param),value)
@@ -685,21 +845,21 @@ local function bindMaterial(mat,row,fx,directory)
     end
 end
 
-local function dress(visual,unit)
+local function dress(cache,visual,unit)
     local slots=(unit and unit.slots) or avatar.slots or {}
     local directory=(unit and (unit.textures or unit.directory)) or avatar.directory
     for i,row in ipairs(slots) do
         local fx=row[4] or {kind='cloth'}
-        local parent=materialParent(fx.kind)
+        local parent=materialParent(cache,fx.kind)
         if not valid(parent) then
             log('Material fallback to cloth for '..tostring(fx.kind))
             fx={kind='cloth'}
-            parent=materialParent('cloth')
+            parent=materialParent(cache,'cloth')
         end
         assert(valid(parent),'missing base material')
         local mat=visual:CreateDynamicMaterialInstance(i-1,parent,FName('None'))
         assert(valid(mat),'material slot '..i)
-        bindMaterial(mat,row,fx,directory)
+        bindMaterial(cache,mat,row,fx,directory)
     end
     log('Applied '..#slots..' materials')
 end
@@ -782,13 +942,17 @@ local function updateUnitVisibility(s)
     local ids={}
     for fid in pairs(selected) do ids[#ids+1]=fid end
     table.sort(ids)
+    -- Deduplicate only within this synchronous game-thread update. Once
+    -- components are destroyed, UE can recycle an asset address and an old
+    -- Lua wrapper may pass IsValid() for an entirely different object.
+    local cache={}
     -- Keep each leader alive even when its own geometry is hidden. Load other
     -- parts only when selected, and never share poses across different palettes.
     local addedLeader=false
     for _,fid in ipairs(ids) do
         if not s.loaded[fid] then
             local unit=assert(s.units[fid],'missing variant '..fid)
-            local mesh=resource('SK_Grid',unit.directory)
+            local mesh=resource(cache,'SK_Grid',unit.directory)
             local cls=StaticFindObject('/Script/Engine.PoseableMeshComponent')
             local visual=s.pawn:AddComponentByClass(cls,true,identity(),false)
             assert(valid(visual),'Cannot create poseable mesh '..fid)
@@ -817,13 +981,14 @@ local function updateUnitVisibility(s)
             else
                 visual:SetLeaderPoseComponent(s.target,true,false)
             end
-            dress(visual,unit)
+            dress(cache,visual,unit)
             s.loaded[fid]=row
         end
     end
     assert(s.target,'No IAS mesh units')
     if not s.links then bind(s) end
     configurePhysics(s,selected)
+    configureFace(s,selected)
     if addedLeader and s.frames>0 then pose(s) end
     rememberComponents(s)
     for _,row in ipairs(s.targets) do
@@ -893,6 +1058,60 @@ local function optionIndex(group)
     return first
 end
 
+local faceLabels={eyes_closed='闭眼',smile='微笑',frown='皱眉',pain='痛苦'}
+local function faceRows()
+    local g=visibleFace(avatar)
+    if not g or #g.visible==0 then return end
+    local rows={}
+    local function row(title,value,key,fraction)
+        rows[#rows+1]={title=title,value=value,key=key,fraction=fraction}
+    end
+    if g.hasBlink then
+        row('自动眨眼',g.eyes and '开' or '关','eyes')
+        row('眨眼间隔',('%.1f 秒'):format(g.interval),'interval')
+        row('眨眼时长',('%.2f 秒'):format(g.duration),'duration')
+    end
+    if #g.mouths>0 then row('待机口型',g.idle and '开' or '关','idle') end
+    for _,k in ipairs(g.visible) do
+        local name=faceLabels[k.name] or k.name
+        if k.distinct then name=name..' · '..(k.source or k.id:sub(1,6)) end
+        row(name,('%.2f'):format(k.value),k.id,(k.value-k.min)/(k.max-k.min))
+    end
+    return rows
+end
+local function faceAction(action)
+    local g=visibleFace(avatar)
+    if not g then return end
+    local op,key,step=action[1],action[2],action[3]
+    if op=='faceReset' then
+        g.phase,g.time,g.interval,g.duration=0,0,3.8,.16
+        g.eyes,g.idle=avatar.expressions.automatic,avatar.expressions.idle
+        for _,k in ipairs(g.visible) do k.value=k.default end
+    elseif op=='faceSet' then
+        local k=g.byId[key]
+        if not k or not k.visible then return end
+        k.value=step and k.min+(k.max-k.min)*math.max(0,math.min(1,step)) or k.default
+        if math.abs(k.value-k.default)<1e-8 then k.value=k.default end
+        if k.group and k.group~='' and k.value~=k.default then
+            for _,other in ipairs(g.visible) do
+                if other~=k and other.group==k.group then other.value=other.default end
+            end
+        end
+    elseif key=='eyes' or key=='idle' then
+        g[key]=not g[key]
+    elseif key=='interval' or key=='duration' then
+        local interval,duration=g.interval,g.duration
+        if key=='interval' then
+            g.interval=step==0 and 3.8 or math.max(1,math.min(10,interval+step*.1))
+        else
+            g.duration=step==0 and .16 or math.max(.08,math.min(.5,duration+step*.01))
+        end
+        if g.phase<duration then g.phase=g.phase/duration*g.duration
+        else g.phase=g.duration+(g.phase-duration)/(interval-duration)*(g.interval-g.duration) end
+    end
+    if active then active.forcePose=true end
+end
+
 local function uiModel()
     local groups={}
     for _,g in ipairs(avatar.options or {}) do
@@ -908,7 +1127,7 @@ local function uiModel()
     end
     local preview=active and active.preview or false
     local sim=active and #active.sim>0 and solver~=nil
-    return {index=skinIndex,total=#skins,name=name,groups=groups,
+    return {index=skinIndex,total=#skins,name=name,groups=groups,face=faceRows(),
         mode=preview and '并排预览' or active and '已应用' or '原角色',
         inertia=math.floor(inertiaValue(avatar)*100+.5),ik=compensate,physics=sim and active.physicsEnabled,sim=sim,
         worn=active and not preview,preview=preview}
@@ -943,6 +1162,8 @@ local function dispatch(action)
         if not avatar then log('No IAS skin installed') return end
         if switch then
             changeSkin(action=='prevSkin' and -1 or 1)
+        elseif type(action)=='table' and (action[1]=='faceSet' or action[1]=='faceOption' or action[1]=='faceReset') then
+            faceAction(action)
         elseif action=='ik' then
             if active then report(active);active.origin=nil end
             compensate=not compensate

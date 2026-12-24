@@ -214,6 +214,28 @@ class DesktopTest(unittest.TestCase):
         self.assertTrue(data['selected_only'])
         self.assertFalse(data['physics'])
 
+    def test_face_pack_is_retained_for_current_character_only(self):
+        ui = self.ui
+        face = self.input.parent / 'HD2FF_FaceProfile.zip'
+        calls = []
+        def prepare(path, work, profile=None, materials=None, face=None):
+            calls.append(face)
+            return self.prepare(path, work, profile)
+        ui.prepare = prepare
+        with patch('window.filedialog.askopenfilename', return_value=str(face)):
+            ui.pick_face()
+        ui.load(self.input)
+        self.drain()
+        self.assertEqual(calls[-1], face)
+        self.assertIn(face.name,ui._extras())
+        with patch('window.filedialog.asksaveasfilename', return_value=str(face)):
+            ui.export()
+        self.assertFalse(ui.busy)
+        self.assertFalse(self.calls)
+        ui.load(self.input.parent / '另一人物.zip')
+        self.drain()
+        self.assertIsNone(calls[-1])
+
     def test_material_patch_belongs_to_one_source_only(self):
         ui = self.ui
         patch_file = self.input.parent / '补充材质包.zip'

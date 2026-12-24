@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Linux -> Windows x64. The game, Steam prefix and host Python stay untouched.
-# bash bundle_windows.sh ../local/inputs/IAS-MDL回读源码-20261221.zip
+# bash build/bundle_windows.sh [IAS-2.2.1.zip]
 set -euo pipefail
-if [[ $# != 1 || ! -f "$1" ]]; then
-    echo "Usage: bash bundle_windows.sh IAS-MDL.zip" >&2
+if [[ $# -gt 1 || ( $# -eq 1 && ! -f "$1" ) ]]; then
+    echo "Usage: bash bundle_windows.sh [IAS-2.2.1.zip]" >&2
     exit 2
 fi
-solver=$(realpath -- "$1")
+solver=
+if [[ $# == 1 ]]; then solver=$(realpath -- "$1"); fi
 src=$(cd "$(dirname -- "$0")" && pwd -P)
 host_python=$(command -v "${PYTHON:-python3}")
 if [[ $host_python != /* ]]; then host_python="$PWD/$host_python"; fi
@@ -51,7 +52,11 @@ cleanup() {
 trap cleanup EXIT
 wine wineboot -u
 ln -s "$src/.." "$WINEPREFIX/dosdevices/i:"
-cp -- "$solver" "$WINEPREFIX/drive_c/ias-source.zip"
+args=()
+if [[ -n "$solver" ]]; then
+    cp -- "$solver" "$WINEPREFIX/drive_c/ias-source.zip"
+    args=('C:\ias-source.zip')
+fi
 for part in core exe lib tcltk; do
     wine msiexec /a "$part.msi" /qn TARGETDIR='C:\Python312'
 done
@@ -61,5 +66,5 @@ wine "$python_win" -m pip install --no-index --find-links wheels --require-hashe
     --only-binary=:all: -r 'I:\build\windows-requirements.txt'
 wine "$python_win" -m pip check
 wine "$python_win" -m PyInstaller --clean --noconfirm --distpath 'I:\dist' \
-    --workpath 'C:\iaspal-build' 'I:\build\windows.spec' -- 'C:\ias-source.zip'
+    --workpath 'C:\iaspal-build' 'I:\build\windows.spec' -- "${args[@]}"
 wine 'I:\dist\windows-x64\IASPal-cli.exe' --help
