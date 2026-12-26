@@ -8,9 +8,7 @@ import tarfile
 import tempfile
 import zipfile
 
-import sys
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'converter'))
 HERE = ROOT / 'docs'
 DIST = ROOT / 'dist'
 DOCS = ('README.md','ALGORITHM.md','INSTALL.txt')
@@ -88,30 +86,11 @@ def pack_windows(staging):
     return target
 
 
-def pack_runtime(staging):
-    """Patch a shared manager without replacing any character or its PAK."""
-    import pak
-    internal = DIST/WINDOWS/'_internal'
-    root = 'Pal/Binaries/Win64/ue4ss/Mods/IASPal/'
-    scripts = {}
-    for name in ('main.lua','ias_window.lua','ias_solver.lua'):
-        data = (internal/"runtime"/name).read_bytes()
-        if data != (ROOT/"runtime"/name).read_bytes():
+def verify_runtime():
+    runtime = DIST / WINDOWS / '_internal' / 'runtime'
+    for name in ('main.lua', 'ias_window.lua', 'ias_solver.lua'):
+        if (runtime / name).read_bytes() != (ROOT / 'runtime' / name).read_bytes():
             raise ValueError(f'outdated manager file {name}')
-        scripts[root+'Scripts/'+name] = data
-    ui=staging/'IASPalUI.pak'
-    pak.write(ui,{'IASPalUI/'+name:(ROOT/"assets/ui"/name).read_bytes()
-                  for name in ('WBP_IASPal.uasset','WBP_IASPal.uexp')})
-    scripts['Pal/Content/Paks/~mods/IASPalUI.pak']=ui.read_bytes()
-    scripts[root+'INSTALL.txt']=(HERE/'INSTALL.txt').read_bytes()
-    dest=staging/'IASPal-runtime-update.zip'
-    with zipfile.ZipFile(dest,'w') as out:
-        for path,data in scripts.items():
-            out.writestr(zipfile.ZipInfo(path), data, compress_type=zipfile.ZIP_DEFLATED)
-    with zipfile.ZipFile(dest) as src:
-        if src.testzip() or any(src.read(k)!=v for k,v in scripts.items()):
-            raise ValueError('runtime patch verification failed')
-    return dest
 
 
 def pack_skill(staging):
@@ -133,8 +112,9 @@ def pack_skill(staging):
 
 
 def main():
+    verify_runtime()
     with tempfile.TemporaryDirectory(dir=DIST) as tmp:
-        builds=pack_linux(Path(tmp)),pack_windows(Path(tmp)),pack_runtime(Path(tmp)),pack_skill(Path(tmp))
+        builds=pack_linux(Path(tmp)),pack_windows(Path(tmp)),pack_skill(Path(tmp))
         checks=Path(tmp)/'SHA256SUMS.txt'
         checks.write_text(''.join(f'{digest(f)}  {f.name}\n' for f in builds),
                           encoding='ascii',newline='\n')

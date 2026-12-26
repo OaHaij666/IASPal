@@ -4,7 +4,7 @@
 
 | 项目 | 来源及使用方式 | 使用与分发说明 |
 | --- | --- | --- |
-| IAS 物理解算 | converter/physics_source.py 从指定 IAS 2.2.1 SDK 源码包中提取并适配两个模块 | 经 IAS 作者授权移植。生成的 Lua 会进入程序、运行时更新包和带物理的皮肤包 |
+| IAS 物理解算 | converter/physics_source.py 从指定 IAS 2.2.1 SDK 源码包中提取并适配两个模块 | 经 IAS 作者授权移植。生成的 Lua 会进入程序和带物理的皮肤包 |
 | HD2 普通骨架 | tools/stock-rigs/ 将本地采集结果构建为离线索引 | 核对采集数据、目标清单与索引的分发条件，元数据记录快照来源及缺项 |
 | UE 模板与界面 | tools/ue/ 的生成脚本和 UE 5.1.1 烘焙产物 | 区分生成脚本和预编译资产，核对随转换器和皮肤包分发的条件 |
 | Python 及依赖 | build/ 的 PyInstaller 规格和依赖列表 | 核对 Linux 和 Windows 实际打包的组件与随附许可文本 |

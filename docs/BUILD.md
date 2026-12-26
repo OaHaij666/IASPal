@@ -39,6 +39,6 @@ python build/release.py
 
 ## 发行清单
 
-dist/ 中仅四个压缩包和 SHA256SUMS.txt 属于候选发行文件。linux-x64/ 与 windows-x64/ 是打包中间目录。运行时更新包用于已有衣橱的安装，首次安装使用转换器导出的皮肤 ZIP。Skill 在打包时从 docs/ 收集手册，使用独立版请解压整个 iaspal-repair.zip。
+dist/ 中的 Windows 完整版、Linux 完整版、独立 Skill 和 SHA256SUMS.txt 属于候选发行文件。linux-x64/ 与 windows-x64/ 是打包中间目录。首次安装使用转换器导出的皮肤 ZIP。Skill 在打包时从 docs/ 收集手册，使用独立版请解压整个 iaspal-repair.zip。
 
 正式发布前核对[资源清单](../THIRD_PARTY_NOTICES.md)，解压两端发行包，用相同输入执行真实导出，核对安装 ZIP 中的运行时脚本、选项、模型 PAK 摘要和警告。
