@@ -14,7 +14,7 @@ import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from resources import ASSETS, RUNTIME, DOCS, physics_files
+from resources import ASSETS, RUNTIME, DOCS, native_runtime, physics_files
 from ias_read import archive, descriptor_tables, check, same_resource
 import cooked, mesh, pak, planner
 import expressions
@@ -339,6 +339,60 @@ def publish(staged, dest, force):
                     raise
 
 
+def select_runtime(args):
+    if getattr(args, 'game_runtime', 'lua') != 'native':
+        return None
+    check(not args.solver, '--solver 仅适用于 Lua 游戏运行时')
+    dll = native_runtime()
+    check(dll is not None, '缺少 IASPalNative.dll，请先构建原生游戏运行时')
+    return dll
+
+
+def write_runtime(manager, skin_root, meta, args, dll):
+    manager.mkdir(parents=True)
+    skin_root.mkdir(parents=True)
+    (manager/'enabled.txt').touch()
+    if dll is not None:
+        dlls = manager/'dlls'
+        dlls.mkdir()
+        shutil.copyfile(dll, dlls/'main.dll')
+        license = RUNTIME / 'LICENSE-nlohmann-json.txt'
+        shutil.copyfile(license, manager / license.name)
+        descriptor = json.dumps(dict(meta, schema=1), ensure_ascii=False,
+                                allow_nan=False, separators=(',', ':'))
+        (skin_root/'avatar.json').write_text(descriptor+'\n', encoding='utf-8', newline='\n')
+        return
+
+    scripts = manager/'Scripts'
+    skin_scripts = skin_root/'Scripts'
+    scripts.mkdir()
+    skin_scripts.mkdir()
+    (skin_scripts/'avatar.lua').write_text('return '+literal(meta)+'\n', encoding='utf-8', newline='\n')
+    # Each skin registers its own descriptor without replacing another skin.
+    (skin_scripts/'main.lua').write_text(
+        "local p='Mods/"+skin_root.name+"/Scripts/avatar.lua'\n"+
+        "local old=ModRef:GetSharedVariable('IASPalSkinPaths')\n"+
+        "old=type(old)=='string' and old or ''\n"+
+        "local exists=false\n"+
+        "for item in old:gmatch('[^|]+') do if item==p then exists=true end end\n"+
+        "if not exists then ModRef:SetSharedVariable('IASPalSkinPaths',old..(old=='' and '' or '|')..p) end\n"+
+        "print('[IASPal] registered skin '..tostring(p)..'\\n')\n",
+        encoding='utf-8', newline='\n')
+    (skin_root/'enabled.txt').touch()
+    if meta['profiles']:
+        fallback = RUNTIME/'ias_solver.lua'
+        if args.solver:
+            code=solver(args.solver)
+        else:
+            check(fallback.is_file(),'缺少内置求解器，请检查安装或通过 --solver 指定 IAS 2.2.1 源码包')
+            code=fallback.read_text(encoding='utf-8')
+        (scripts/'ias_solver.lua').write_text(code, encoding='utf-8', newline='\n')
+        for file in physics_files():
+            shutil.copyfile(file, scripts/file.name)
+    for name in ('main.lua','ias_window.lua'):
+        shutil.copyfile(RUNTIME/name, scripts/name)
+
+
 def build(args,work,prepared=None):
     prepared = prepared or prepare(args.input,work,getattr(args,'profile',None),getattr(args,'materials',None),getattr(args,'face',None))
     prepared = settings(prepared,args)
@@ -354,6 +408,7 @@ def build(args,work,prepared=None):
             check(not protected or dest.resolve()!=protected.resolve(), '输出不能覆盖输入文件或配置')
         check(dest.suffix.lower()=='.zip','请使用 .zip 后缀')
         check(args.force or not dest.exists(),f'{dest} 已存在，指定新文件名或添加 --force')
+        dll = select_runtime(args)
     progress(args, f"{m['model']['name']}    身体 {body} / 头部 {head}    正在校验网格、骨架与差分…")
     components,meta,decisions,chosen,domains = load_mesh(prepared)
     body,head = plan['body'],plan['head']
@@ -451,6 +506,9 @@ def build(args,work,prepared=None):
     progress(args,f"{report['bones']} 根骨骼，{report['groups']} 组差分，{report['chains']} 条物理链")
     if dry:
         return report
+    if dll is not None:
+        check(not meta['profiles'], '此原生测试版尚未支持当前附加骨物理。请用 Lua 模式保留物理，'
+              '或显式使用 --no-physics 导出仅含外观的测试包。')
     meta.update(skin=dict(id=m['model'].get('id',directory),name=m['model']['name'],
                           author=m.get('author',''),body=body,head=head),
                 chosen=chosen,options=domains,gripData=m.get('authorGrips'),
@@ -460,41 +518,11 @@ def build(args,work,prepared=None):
     report['files']=len(assets)
     progress(args,'正在写入 PAK 和衣橱配置…')
     install=work/'install'
-    scripts=install/'Pal/Binaries/Win64/ue4ss/Mods/IASPal/Scripts'
-    # UE4SS treats each child of Mods as a mod.  Put the descriptor in a
-    # Scripts directory and let a tiny loader register it with IASPal's central
-    # manager.  This avoids relying on IterateGameDirectories for arbitrary
-    # third-party mod roots.  Each skin is a top-level UE4SS mod because the
-    # loader does not recurse into arbitrary child directories.
-    skin_root=install/f'Pal/Binaries/Win64/ue4ss/Mods/IASPal_{directory}'
-    skin_scripts=skin_root/'Scripts'
-    scripts.mkdir(parents=True)
-    skin_scripts.mkdir(parents=True)
-    (scripts.parent/'enabled.txt').touch()
-    (skin_scripts/'avatar.lua').write_text('return '+literal(meta)+'\n',encoding='utf-8',newline='\n')
-    # Never copy one skin over another's descriptor in the shared manager.
-    (skin_scripts/'main.lua').write_text(
-        "local p='Mods/IASPal_"+directory+"/Scripts/avatar.lua'\n"+
-        "local old=ModRef:GetSharedVariable('IASPalSkinPaths')\n"+
-        "old=type(old)=='string' and old or ''\n"+
-        "local exists=false\n"+
-        "for item in old:gmatch('[^|]+') do if item==p then exists=true end end\n"+
-        "if not exists then ModRef:SetSharedVariable('IASPalSkinPaths',old..(old=='' and '' or '|')..p) end\n"+
-        "print('[IASPal] registered skin '..tostring(p)..'\\n')\n",
-        encoding='utf-8',newline='\n')
-    (skin_root/'enabled.txt').touch()
-    if meta['profiles']:
-        local=RUNTIME/'ias_solver.lua'
-        if args.solver:
-            code=solver(args.solver)
-        else:
-            check(local.is_file(),'缺少内置求解器，请检查安装或通过 --solver 指定 IAS 2.2.1 源码包')
-            code=local.read_text(encoding='utf-8')
-        (scripts/'ias_solver.lua').write_text(code,encoding='utf-8',newline='\n')
-        for file in physics_files():
-            shutil.copyfile(file,scripts/file.name)
-    for name in ('main.lua','ias_window.lua'):
-        shutil.copyfile(RUNTIME/name,scripts/name)
+    mods=install/'Pal/Binaries/Win64/ue4ss/Mods'
+    manager=mods/'IASPal'
+    skin_root=mods/f'IASPal_{directory}'
+    write_runtime(manager,skin_root,meta,args,dll)
+    report['game_runtime'] = 'native' if dll is not None else 'lua'
     package=install/f'Pal/Content/Paks/~mods/IASPal_{directory}.pak'
     package.parent.mkdir(parents=True)
     pak.write(package,assets)
@@ -511,7 +539,7 @@ def build(args,work,prepared=None):
             except (UnicodeError, ValueError):
                 warnings.append(f'{filename} 无法解析，原文件仍保留在输入包中。')
     (skin_root/'IASPal-report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8',newline='\n')
-    (scripts.parent/'INSTALL.txt').write_text((DOCS/'INSTALL.txt').read_text(encoding='utf-8'),encoding='utf-8',newline='\n')
+    (manager/'INSTALL.txt').write_text((DOCS/'INSTALL.txt').read_text(encoding='utf-8'),encoding='utf-8',newline='\n')
     dest.parent.mkdir(exist_ok=True,parents=True)
     with tempfile.NamedTemporaryFile(dir=dest.parent,delete=False) as tmp:
         staged=Path(tmp.name)
@@ -588,13 +616,15 @@ def main(argv=None):
     parser.add_argument('--no-physics',action='store_true',default=None,help='不导出附加骨物理')
     parser.add_argument('--selected-only',action='store_true',default=None,help='只导出当前部件，不带可切换差分')
     parser.add_argument('--solver',type=Path,help='指定适配的本地 IAS 物理源码 ZIP')
+    parser.add_argument('--game-runtime', choices=('native','lua'),
+                        help='游戏运行时：lua（默认）或实验性的 native（需另行构建 C++ 模块）')
     parser.add_argument('--force',action='store_true',help='允许替换已存在的输出 ZIP')
     parser.add_argument('--json',action='store_true',help='标准输出只写一个 JSON 对象，--list 时包含诊断与 template')
     argv = sys.argv[1:] if argv is None else argv
     args=parser.parse_args(argv)
     if args.gui or not argv:
         if any((args.output,args.list,args.check,args.option,args.body,args.head,args.scale is not None,
-                args.no_physics,args.selected_only,args.force,args.solver,args.json)):
+                args.no_physics,args.selected_only,args.force,args.solver,args.json,args.game_runtime)):
             parser.error('图形界面可接受人物包路径、--profile、--materials 和 --face')
         from window import run
         return run(prepare,build,source=args.input,profile=args.profile,materials=args.materials,face=args.face)
@@ -602,12 +632,12 @@ def main(argv=None):
         if (args.input is not None or args.face is not None or args.materials is not None or args.profile is not None
                 or args.output is not None or args.body is not None or args.head is not None
                 or args.option or args.scale is not None or args.no_physics or args.selected_only
-                or args.solver or args.force):
+                or args.solver or args.force or args.game_runtime):
             parser.error('--stock-rigs 仅接受 --json，无需输入人物包')
     elif not args.input:
         parser.error('请指定人物包或使用 --gui')
-    if (args.list or args.check) and (args.output or args.force or args.solver):
-        parser.error('检查模式不生成安装包，不接受 --output、--force 或 --solver')
+    if (args.list or args.check) and (args.output or args.force or args.solver or args.game_runtime):
+        parser.error('检查模式不生成安装包，不接受 --output、--force、--solver 或 --game-runtime')
     try:
         if args.stock_rigs:
             data = rig_diagnostic()

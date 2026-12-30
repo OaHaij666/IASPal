@@ -1,0 +1,56 @@
+#pragma once
+
+#include "engine.hpp"
+#include "session.hpp"
+
+#include <map>
+#include <unordered_map>
+
+namespace iaspal::game {
+
+class UnrealGame final : public GameApi {
+public:
+    using Logger = void (*)(std::string_view);
+    UnrealGame(Engine& engine, Logger logger) : engine_(engine), logger_(logger) {}
+    Object* object(Handle handle);
+    PlayerFrame player() override;
+    bool valid(Handle handle) override;
+    std::vector<OriginalMesh> original_meshes(const PlayerFrame& frame) override;
+    void hide(Handle mesh, bool hidden) override;
+    int animation_tick(Handle mesh) override;
+    void animation_tick(Handle mesh, int option) override;
+    std::vector<SourceBone> reference(Handle source) override;
+    void sample(Handle source, const std::vector<std::string>& names,
+                const std::vector<bool>& needPositions, ias::Poses& output) override;
+    Transform world_transform(Handle source) override;
+    Handle create_mesh(const PlayerFrame& frame, const ComponentPlan& plan, Handle leader, bool preview) override;
+    void destroy(Handle player, Handle mesh) override;
+    void visibility(Handle mesh, bool visible) override;
+    void verify_palette(Handle mesh, std::size_t count) override;
+    void write(Handle mesh, std::size_t localBone, const Transform& transform) override;
+    void log(std::string_view message) override;
+
+private:
+    Handle remember(Object* object);
+    Object* require(Handle handle);
+    Object* controller();
+    Object* try_object(Object* caller, std::wstring_view function);
+    void apply_material(Object* component, const MaterialPlan& material);
+    Object* load_cached(const std::string& path);
+
+    Engine& engine_;
+    Logger logger_;
+    WeakObject controller_, rider_;
+    Handle nextHandle_{1};
+    std::map<Handle, WeakObject> objects_;
+    std::unordered_map<Object*, Handle> reverse_;
+    std::unordered_map<std::string, Object*> assets_;
+    std::map<std::size_t, Name> poseBoneNames_;
+    std::unordered_map<std::string, Name> sourceBoneNames_;
+    Handle lastPlayer_{};
+    Handle lastSource_{};
+    bool inWorld_{};
+    double lastPlayerTime_{}, detachedTime_{};
+};
+
+} // namespace iaspal::game

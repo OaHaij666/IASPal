@@ -1,4 +1,5 @@
 """Package the two completed builds and verify the distributed files."""
+import argparse
 import gzip
 import hashlib
 import os
@@ -86,14 +87,34 @@ def pack_windows(staging):
     return target
 
 
-def verify_runtime():
-    runtime = DIST / WINDOWS / '_internal' / 'runtime'
-    module = ROOT / 'runtime' / 'ias_physics.dll'
-    if not module.is_file():
-        raise FileNotFoundError('Build and install ias_physics.dll before release (docs/BUILD.md)')
-    for name in ('main.lua', 'ias_window.lua', 'ias_solver.lua', module.name, 'LICENSE-Lua.txt'):
-        if (runtime / name).read_bytes() != (ROOT / 'runtime' / name).read_bytes():
-            raise ValueError(f'outdated manager file {name}')
+def verify_runtime(native_preview=False):
+    from PyInstaller.archive.readers import CArchiveReader
+
+    linux = CArchiveReader(str(DIST / LINUX / 'IASPal'))
+    windows = DIST / WINDOWS / '_internal'
+    files = ['main.lua', 'ias_window.lua', 'ias_solver.lua']
+    native = 'IASPalNative.dll'
+    physics = 'ias_physics.dll'
+    has_native = (ROOT / 'runtime' / native).is_file()
+    if native_preview and not has_native:
+        raise FileNotFoundError('Build and install IASPalNative.dll before packaging a native preview')
+    if has_native and not native_preview:
+        raise ValueError('Native runtime is experimental. Use --native-preview when packaging a preview for testing')
+    if (ROOT / 'runtime' / physics).is_file():
+        files.extend((physics, 'LICENSE-Lua.txt'))
+    elif not has_native:
+        raise FileNotFoundError('Build and install the IASPal game runtime before release (docs/BUILD.md)')
+    if has_native:
+        files.extend((native, 'LICENSE-nlohmann-json.txt'))
+    elif f'runtime/{native}' in linux.toc or (windows / 'runtime' / native).exists():
+        raise ValueError('Found a bundled IASPalNative.dll without the matching build output')
+    for name in files:
+        path = f'runtime/{name}'
+        expected = (ROOT / path).read_bytes()
+        if path not in linux.toc or linux.extract(path) != expected:
+            raise ValueError(f'outdated Linux manager file {name}')
+        if not (windows / path).is_file() or (windows / path).read_bytes() != expected:
+            raise ValueError(f'outdated Windows manager file {name}')
 
 
 def pack_skill(staging):
@@ -114,8 +135,12 @@ def pack_skill(staging):
     return dest
 
 
-def main():
-    verify_runtime()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--native-preview', action='store_true',
+                        help='Package converters with the experimental C++ module for local testing')
+    args = parser.parse_args(argv)
+    verify_runtime(args.native_preview)
     with tempfile.TemporaryDirectory(dir=DIST) as tmp:
         builds=pack_linux(Path(tmp)),pack_windows(Path(tmp)),pack_skill(Path(tmp))
         checks=Path(tmp)/'SHA256SUMS.txt'

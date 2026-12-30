@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.22)
+project(IASPalUE4SS LANGUAGES C CXX)
+
+set(UE4SS_SOURCE_DIR "" CACHE PATH "Authorized UE4SS v4.0.0 source checkout")
+if(NOT UE4SS_SOURCE_DIR OR NOT EXISTS "${UE4SS_SOURCE_DIR}/UE4SS/CMakeLists.txt")
+    message(FATAL_ERROR "Set UE4SS_SOURCE_DIR to the official UE4SS v4.0.0 checkout.")
+endif()
+if(NOT EXISTS "${UE4SS_SOURCE_DIR}/deps/first/Unreal/CMakeLists.txt")
+    message(FATAL_ERROR "The UE4SS v4.0.0 checkout requires its authorized UEPseudo submodule.")
+endif()
+if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "Use a Win64 MSVC-compatible toolchain that matches the UE4SS build.")
+endif()
+
+add_subdirectory("${UE4SS_SOURCE_DIR}" ue4ss)
+set(IASPAL_UE4SS_MOD ON)
+add_subdirectory(../game game)

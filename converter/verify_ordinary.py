@@ -1,7 +1,7 @@
 """Offline integrity and wardrobe checks for IASPal ordinary conversions.
 
 Usage: python verify_ordinary.py exported.zip [other.zip ...]
-Uses static literal parsing only. This is a developer tool for this project's PAK v3 writer.
+Reads JSON or static Lua literals. This is a developer tool for this project's PAK v3 writer.
 """
 import hashlib
 import json
@@ -87,8 +87,14 @@ def verify(file):
             return z.read(name)
         report = json.loads(one('/IASPal-report.json'))
         check(report['rig']=='stock' and not report['chains'],'not an ordinary skin')
-        avatar = literal(one('/avatar.lua').decode().removeprefix('return '))
+        if report.get('game_runtime') == 'native':
+            avatar = json.loads(one('/avatar.json'))
+            check(avatar.get('schema') == 1, 'unsupported native descriptor schema')
+            check(not any(k.endswith('.lua') for k in z.namelist()), 'unexpected Lua in native package')
+        else:
+            avatar = literal(one('/avatar.lua').decode().removeprefix('return '))
         directory = report['asset_folder']
+        check(not avatar['profiles'], 'unexpected physics')
         pak = one('/IASPal_'+directory+'.pak')
         check(avatar['directory']==directory and hashlib.sha256(pak).hexdigest()==report['pak_sha256'],'skin hash')
         files = assets(pak)

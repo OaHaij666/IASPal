@@ -11,9 +11,11 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch as mock
 import zipfile
 
 import convert
+import resources
 from ias_read import literal, uid
 from test_archives import lua, patch
 from test_lod import fixture, put
@@ -182,6 +184,60 @@ class ConversionTests(unittest.TestCase):
             for channel in unit['slots'][0]:
                 self.assertIn((folder+'/'+channel+'.uasset').encode(), index)
         return report, avatar
+
+    def test_native_export_uses_json_and_preserves_cooked_assets(self):
+        legacy, old = self.exported('legacy.zip')
+        # A PE-format fixture tests the exporter without loading a DLL.
+        runtime = self.root/'runtime'
+        runtime.mkdir()
+        dll = runtime/'IASPalNative.dll'
+        stub = b'MZ' + bytes(58) + struct.pack('<I',64) + b'PE\0\0\x64\x86'
+        dll.write_bytes(stub + b'start_mod\0uninstall_mod\0')
+        output = self.root/'native.zip'
+        with mock.multiple(resources, ROOT=self.root, RUNTIME=runtime,
+                           DOCS=self.root/'docs', ASSETS=self.root/'assets',
+                           TEMPLATES=self.root/'assets/templates/templates.zip'):
+            self.assertEqual(resources.native_runtime(), dll)
+            self.assertIn((str(dll), 'runtime'), resources.bundle_data())
+            result = self.cli('--game-runtime', 'native', '-o', output)
+            dll.write_bytes(stub + b'start_mod\0')
+            with self.assertRaisesRegex(ValueError, 'Windows x64 UE4SS'):
+                resources.native_runtime()
+        directory = result['asset_folder']
+        mods = 'Pal/Binaries/Win64/ue4ss/Mods/'
+        skin = f'{mods}IASPal_{directory}/'
+        self.assertEqual(result['game_runtime'], 'native')
+        self.assertEqual(legacy['asset_folder'], directory)
+        self.assertEqual(legacy['pak_sha256'], result['pak_sha256'])
+        with zipfile.ZipFile(output) as archive, zipfile.ZipFile(self.root/'legacy.zip') as previous:
+            self.assertIsNone(archive.testzip())
+            self.assertFalse(any(name.endswith('.lua') for name in archive.namelist()))
+            self.assertEqual(archive.read(mods+'IASPal/dlls/main.dll'), stub + b'start_mod\0uninstall_mod\0')
+            self.assertIn(mods+'IASPal/enabled.txt', archive.namelist())
+            license = 'LICENSE-nlohmann-json.txt'
+            self.assertEqual(archive.read(mods+'IASPal/'+license), (convert.RUNTIME/license).read_bytes())
+            self.assertNotIn(skin+'enabled.txt', archive.namelist())
+            for name in archive.namelist():
+                if name.endswith('.pak'):
+                    self.assertEqual(archive.read(name), previous.read(name))
+            avatar = json.loads(archive.read(skin+'avatar.json'))
+            self.assertEqual(avatar.pop('schema'), 1)
+            self.assertEqual(avatar['skin']['name'], '合成服装')
+            # Lua syntax represents empty arrays and maps identically.
+            for key in ('bones', 'chosen', 'options', 'units', 'geometry'):
+                self.assertEqual(avatar[key], old[key], key)
+            self.assertEqual(avatar['profiles'], [])
+
+    def test_unavailable_native_export_retains_previous_file(self):
+        dest = self.root/'converted.zip'
+        dest.write_bytes(b'previous')
+        log = io.StringIO()
+        with mock.object(resources, 'RUNTIME', self.root), redirect_stdout(log):
+            code = convert.main([str(self.source), '--json', '--materials', str(self.extra),
+                                 '--game-runtime', 'native', '--force', '-o', str(dest)])
+        self.assertEqual(code, 1)
+        self.assertIn('缺少 IASPalNative.dll', json.loads(log.getvalue())['error'])
+        self.assertEqual(dest.read_bytes(), b'previous')
 
     def test_diagnosis_profile_and_full_export(self):
         missing = self.cli('--list', include_materials=False)

@@ -9,6 +9,19 @@ RUNTIME = ROOT / 'runtime'
 DOCS = ROOT / 'docs'
 
 
+def native_runtime():
+    """Return the optional UE4SS C++ mod built for the Windows game process."""
+    dll = RUNTIME / 'IASPalNative.dll'
+    if not dll.is_file():
+        return None
+    data = dll.read_bytes()
+    pe = int.from_bytes(data[60:64], 'little')
+    if not (data.startswith(b'MZ') and data[pe:pe+6] == b'PE\0\0\x64\x86'
+            and all(name + b'\0' in data for name in (b'start_mod', b'uninstall_mod'))):
+        raise ValueError(f'Expected a Windows x64 UE4SS C++ module: {dll}')
+    return dll
+
+
 def physics_files():
     """The game is a Windows x64 process on both native Windows and Proton."""
     dll = RUNTIME / 'ias_physics.dll'
@@ -29,4 +42,7 @@ def bundle_data():
              ASSETS / 'data' / 'hd2_stock_rigs.json.zlib',
              ASSETS / 'data' / 'hd2_stock_rigs.meta.json']
     files.extend(physics_files())
+    native = native_runtime()
+    if native is not None:
+        files.extend((native, RUNTIME / 'LICENSE-nlohmann-json.txt'))
     return [(str(f), str(f.parent.relative_to(ROOT))) for f in files]
