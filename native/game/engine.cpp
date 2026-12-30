@@ -14,11 +14,14 @@
 #include <Unreal/CoreUObject/UObject/UnrealType.hpp>
 #include <Unreal/FString.hpp>
 #include <Unreal/FText.hpp>
+#include <Unreal/FSoftObjectPath.hpp>
 #include <Unreal/FWeakObjectPtr.hpp>
 #include <Unreal/Property/FEnumProperty.hpp>
 #include <Unreal/Property/FTextProperty.hpp>
+#include <Unreal/SoftObjectPtr.hpp>
 #include <Unreal/UObject.hpp>
 #include <Unreal/UObjectGlobals.hpp>
+#include <Unreal/UnrealInitializer.hpp>
 
 #include <Windows.h>
 
@@ -172,7 +175,9 @@ private:
 
 } // namespace
 
-bool on_game_thread() { return RC::Unreal::IsInGameThread(); }
+bool on_game_thread() {
+    return RC::Unreal::IsGameThreadInitialized() && RC::Unreal::IsInGameThread();
+}
 
 std::wstring widen(std::string_view text) {
     if (text.empty()) return {};
@@ -210,7 +215,7 @@ Object* WeakObject::get() const noexcept {
 }
 
 struct Name::State {
-    explicit State(std::wstring_view name) : value(name, FNAME_Add) {}
+    explicit State(std::wstring_view name) : value(std::wstring(name).c_str(), FNAME_Add) {}
     FName value;
 };
 
@@ -344,7 +349,7 @@ void Args::set(std::wstring_view name, double scalar) const {
 void Args::set(std::wstring_view name, std::wstring_view text) const {
     auto [property, value] = field(name);
     if (CastField<FNameProperty>(property)) {
-        *static_cast<FName*>(value) = FName(text, FNAME_Add);
+        *static_cast<FName*>(value) = FName(std::wstring(text).c_str(), FNAME_Add);
     } else if (CastField<FTextProperty>(property)) {
         static_cast<FText*>(value)->SetString(FString(std::wstring(text)));
     } else if (CastField<FStrProperty>(property)) {
@@ -358,6 +363,14 @@ void Args::set(std::wstring_view name, const Name& cached) const {
     auto [property, value] = field(name);
     checked_property<FNameProperty>(property, name);
     *static_cast<FName*>(value) = cached.state_ ? cached.state_->value : FName();
+}
+
+void Args::set_asset(std::wstring_view name, std::wstring_view path) const {
+    auto [property, value] = field(name);
+    auto* storage = checked_property<FSoftObjectProperty>(property, name);
+    if (storage->GetElementSize() != FSoftObjectPtr::StaticSize())
+        error("Unexpected Unreal soft object size for", name);
+    *static_cast<FSoftObjectPtr*>(value) = FSoftObjectPath(FString(std::wstring(path)));
 }
 
 void Args::set(std::wstring_view name, ias::Vec vector) const {
@@ -415,7 +428,12 @@ std::vector<Object*> Engine::find_all(std::wstring_view class_name) const {
 
 Object* Engine::load(std::wstring_view path) const {
     if (auto* object = find(path); valid(object)) return object;
-    return FSoftObjectPath(FString(std::wstring(path))).TryLoad();
+    auto* library = find(L"/Script/Engine.Default__KismetSystemLibrary");
+    // Load through the engine so generated Blueprint classes and loose mod PAKs
+    // work even when their assets are absent from the asset registry.
+    return call<Object*>(library, L"LoadAsset_Blocking", [&](Args& args) {
+        args.set_asset(L"Asset", path);
+    });
 }
 
 bool Engine::valid(Object* object) const {

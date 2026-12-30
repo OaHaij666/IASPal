@@ -392,12 +392,23 @@ local function bindPalette(s,id,visual)
     s.forcePose=true
 end
 
--- Reduce only the common translation fed into the simulation. Every collider,
--- anchor and particle stays in the same translating frame. In particular we
--- never scale gravity, shrink a bone, or blend a contact back into a collider.
-local function inertiaValue(a)
-    if a.inertiaValue~=nil then return math.max(0,math.min(1,tonumber(a.inertiaValue) or .65)) end
-    return a.inertiaMode==2 and .4 or a.inertiaMode==3 and 1 or .65
+local function physicsAmplitude(a)
+    return a.physicsAmplitude or .65
+end
+
+local atan2=math.atan2 or math.atan
+local function scalePhysicsRotation(out,base,amplitude,delta,inverse)
+    inverse.X,inverse.Y,inverse.Z,inverse.W=-base.X,-base.Y,-base.Z,base.W
+    product(delta,out,inverse)
+    local length=math.sqrt(delta.X^2+delta.Y^2+delta.Z^2)
+    if length<1e-12 then
+        out.X,out.Y,out.Z,out.W=base.X,base.Y,base.Z,base.W
+        return
+    end
+    local angle=atan2(length,math.abs(delta.W))*amplitude
+    local factor=(delta.W<0 and -1 or 1)*math.sin(angle)/length
+    delta.X,delta.Y,delta.Z,delta.W=delta.X*factor,delta.Y*factor,delta.Z*factor,math.cos(angle)
+    product(out,delta,base)
 end
 local function configurePhysics(s,selected)
     local previous={}
@@ -643,7 +654,8 @@ local function bindSimulation(sim)
     -- dynamic contact or linked strip must keep its whole simulation clock.
     local state=solver.bindProfile(d,sim.input,sim.names,sim.fid,sim.parents,d.resourceVersion)
     local api=physicsModule()
-    if api and not (d.contactSolver or d.links or d.dynamic or state.root.garment or state.root.views) then
+    if api and not (d.shareable or d.contactSolver or d.links or d.dynamic or
+                    (d.tailRecovery and #d.tailRecovery > 0) or state.root.garment or state.root.views) then
         local ok,handle,reason=pcall(api.bind,d)
         if ok and handle then
             state.native,state.luaStep,state.step=handle,state.step,stepNative
@@ -684,6 +696,11 @@ end
 
 local function simulate(s,dt)
     if not s.physicsEnabled or #s.sim==0 then return end
+    local amplitude=physicsAmplitude(avatar)
+    if amplitude==0 then
+        s.origin=nil
+        return
+    end
     local t=s.source:GetSocketTransform(s.none,0)
     local r,p=t.Rotation,t.Translation
     local basis=q(r.X,r.Y,r.Z,r.W)
@@ -692,25 +709,11 @@ local function simulate(s,dt)
     local factor=100*avatar.scale
     local reset=not s.origin or (origin.X-s.origin.X)^2+(origin.Y-s.origin.Y)^2+(origin.Z-s.origin.Z)^2>90000
     s.origin=origin
-    local response=inertiaValue(avatar)
-    local center=s.byName.chest or s.byName.hips or s.byName.root
-    local anchor=composePoint({},origin,basis,center.p)
-    -- Integrate only the change in the common frame. Switching the response
-    -- while standing still must not teleport the solver or restart gravity.
-    if reset then
-        s.follow=zeroVector()
-    elseif response~=1 then
-        local prev,factor,follow=s.lastAnchor,1-response,s.follow
-        follow.X=follow.X+(anchor.X-prev.X)*factor
-        follow.Y=follow.Y+(anchor.Y-prev.Y)*factor
-        follow.Z=follow.Z+(anchor.Z-prev.Z)*factor
-    end
-    s.lastAnchor=anchor
-    local offset=sub(origin,s.follow)
     local point,rot=zeroVector(),q(0,0,0,1)
+    local delta,baseInverse={},{}
     for _,sample in ipairs(s.samples) do
         local b,out=sample.bone,sample.input
-        composePoint(point,offset,basis,b.p)
+        composePoint(point,origin,basis,b.p)
         product(rot,basis,b.final)
         out[1],out[2],out[3]=-point.X/factor,point.Y/factor,point.Z/factor
         out[4],out[5],out[6],out[7]=rot.X,-rot.Y,-rot.Z,rot.W
@@ -735,13 +738,16 @@ local function simulate(s,dt)
             local squared=dot(point,point)
             b.simP=b.simP or zeroVector()
             b.simR=b.simR or q(0,0,0,1)
-            composePoint(b.simP,b.p,inverse,point)
             rot.X,rot.Y,rot.Z,rot.W=o[4],-o[5],-o[6],o[7]
             product(b.simR,inverse,rot)
             if not (squared<62500 and math.abs(b.simR.W)<=1.001) then
                 error('solver diverged at '..b.name)
             end
-            if squared>s.peak*s.peak then s.peak,s.peakBone=math.sqrt(squared),b.name end
+            point.X,point.Y,point.Z=point.X*amplitude,point.Y*amplitude,point.Z*amplitude
+            composePoint(b.simP,b.p,inverse,point)
+            if amplitude~=1 then scalePhysicsRotation(b.simR,b.final,amplitude,delta,baseInverse) end
+            local magnitude=math.sqrt(squared)*amplitude
+            if magnitude>s.peak then s.peak,s.peakBone=magnitude,b.name end
             b.simFrame=s.frames
         end
     end
@@ -752,9 +758,9 @@ local function report(s)
         if t.n==0 then return '-' end
         return ('%.2f->%.2f'):format(t.pre/t.n,t.post/t.n)
     end
-    log(('frames=%d IK=%s wrists=%s ankles=%s physics=%s profileSteps=%d profileResets=%d inertia=%.2f physicsPeak=%.2fcm (%s)'):format(
+    log(('frames=%d IK=%s wrists=%s ankles=%s physics=%s profileSteps=%d profileResets=%d physicsAmplitude=%.2f physicsPeak=%.2fcm (%s)'):format(
         s.frames,tostring(compensate),metric(s.stats[1]),metric(s.stats[2]),
-        tostring(s.physicsEnabled),s.steps,s.resets or 0,inertiaValue(avatar),s.peak,s.peakBone or '-'))
+        tostring(s.physicsEnabled),s.steps,s.resets or 0,physicsAmplitude(avatar),s.peak,s.peakBone or '-'))
     s.stats={{n=0,pre=0,post=0},{n=0,pre=0,post=0}}
     s.peak,s.peakBone=0,nil
 end
@@ -1310,7 +1316,7 @@ local function uiModel()
     local sim=active and #active.sim>0 and solver~=nil
     return {index=skinIndex,total=#skins,name=name,groups=groups,face=faceRows(),
         mode=preview and '并排预览' or active and '已应用' or '原角色',
-        inertia=math.floor(inertiaValue(avatar)*100+.5),ik=compensate,physics=sim and active.physicsEnabled,sim=sim,
+        physicsAmplitude=math.floor(physicsAmplitude(avatar)*100+.5),ik=compensate,physics=sim and active.physicsEnabled,sim=sim,
         worn=active and not preview,preview=preview}
 end
 
@@ -1349,17 +1355,11 @@ local function dispatch(action)
             if active then report(active);active.origin=nil end
             compensate=not compensate
             log('Compensation enabled='..tostring(compensate))
-        elseif action=='inertia' then
+        elseif type(action)=='table' and action[1]=='physicsAmplitudeSet' then
             if active and solver and #active.sim>0 then
-                avatar.inertiaMode=(avatar.inertiaMode or 1)%3+1
-                avatar.inertiaValue=nil
-                log('Translation inertia '..inertiaValue(avatar))
-            end
-        elseif type(action)=='table' and action[1]=='inertiaSet' then
-            if active and solver and #active.sim>0 then
-                local value=math.max(0,math.min(100,tonumber(action[2]) or 65))/100
-                avatar.inertiaValue=value
-                log('Translation inertia '..value)
+                avatar.physicsAmplitude=clamp(tonumber(action[2]) or 65,0,300)/100
+                active.forcePose=true
+                log('Physics amplitude '..avatar.physicsAmplitude)
             end
         elseif action=='physics' then
             if active and solver and #active.sim>0 then

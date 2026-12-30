@@ -109,6 +109,7 @@ public:
     void set(std::wstring_view name, std::wstring_view value) const;
     void set(std::wstring_view name, const wchar_t* value) const { set(name, std::wstring_view(value)); }
     void set(std::wstring_view name, const Name& value) const;
+    void set_asset(std::wstring_view name, std::wstring_view path) const;
     void set(std::wstring_view name, ias::Vec value) const;
     void set(std::wstring_view name, ias::Quat value) const;
     void set(std::wstring_view name, ias::Pose value) const;

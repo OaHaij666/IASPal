@@ -13,6 +13,7 @@
 #include <Windows.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -22,7 +23,10 @@ namespace iaspal::game {
 namespace {
 namespace Hooks = RC::Unreal::Hook;
 
-constexpr std::array<int, 7> keys{VK_F4, VK_F5, VK_F7, VK_F8, VK_F9, VK_F10, VK_F11};
+constexpr std::array keys{
+    RC::Input::Key::F4, RC::Input::Key::F5, RC::Input::Key::F7, RC::Input::Key::F8,
+    RC::Input::Key::F9, RC::Input::Key::F10, RC::Input::Key::F11
+};
 
 void write_log(std::string_view message) {
     try {
@@ -49,12 +53,19 @@ public:
                 return;
             }
             session_.emplace(game_, mods);
-            tick_ = Hooks::RegisterEngineTickPostCallback(
+            // Match the legacy Lua frame callback. Writing before the engine
+            // tick lets poseable components refresh their transforms this frame.
+            tick_ = Hooks::RegisterEngineTickPreCallback(
                 [this](auto&, RC::Unreal::UEngine*, float, bool) {
                     if (on_game_thread()) tick();
                 },
                 {false, false, STR("IASPal"), STR("WardrobeTick")});
             if (tick_ == Hooks::ERROR_ID) throw std::runtime_error("Could not register the UE4SS game-thread tick");
+            for (std::size_t i = 0; i < keys.size(); ++i) {
+                register_keydown_event(keys[i], [this, i] {
+                    pendingKeys_.fetch_or(1u << i, std::memory_order_relaxed);
+                });
+            }
             game_.log("Native wardrobe ready. F4 opens the wardrobe.");
         } catch (const std::exception& error) {
             game_.log(error.what());
@@ -126,14 +137,9 @@ private:
                     if (auto input = window_.tick()) action(*input);
                 }
             }
-            DWORD foregroundProcess{};
-            GetWindowThreadProcessId(GetForegroundWindow(), &foregroundProcess);
-            const bool focused = foregroundProcess == GetCurrentProcessId();
+            const auto pressed = pendingKeys_.exchange(0, std::memory_order_relaxed);
             for (std::size_t i = 0; i < keys.size(); ++i) {
-                const bool pressed = focused && (GetAsyncKeyState(keys[i]) & 0x8000) != 0;
-                const bool edge = pressed && !down_[i];
-                down_[i] = pressed;
-                if (edge) key(i);
+                if (pressed & (1u << i)) key(i);
             }
         } catch (const std::exception& error) {
             game_.log(error.what());
@@ -146,7 +152,7 @@ private:
     Window window_;
     std::optional<Session> session_;
     Hooks::GlobalCallbackId tick_{Hooks::ERROR_ID};
-    std::array<bool, keys.size()> down_{};
+    std::atomic<unsigned> pendingKeys_{};
     std::mutex mutex_;
     std::condition_variable stopped_;
     bool stopping_{}, cleaned_{};

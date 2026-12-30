@@ -1,10 +1,18 @@
 #include "physics.hpp"
+#include "../lua_points.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
+#include <functional>
+
+extern "C" {
+#include <lauxlib.h>
+#include <lua.h>
+#include <lualib.h>
+}
 
 namespace ias::game {
 namespace {
@@ -24,53 +32,15 @@ const Json &item(const Json &row, std::size_t i) {
     require(row.is_array(), "expected a physics array");
     return row.at(i);
 }
-bool truth(const Json &v) {
-    return !v.is_null() && (!v.is_boolean() || v.get<bool>());
-}
-bool flag(const Json &row, std::size_t i) {
-    return row.is_array() && row.size() > i && truth(row[i]);
-}
 bool flag(const Json &obj, const char *key) {
     const auto found = obj.find(key);
-    return found != obj.end() && truth(*found);
-}
-bool populated(const Json &obj, const char *key) {
-    const auto found = obj.find(key);
-    return found != obj.end() && truth(*found) && !found->empty();
-}
-double number(const Json &v) {
-    require(v.is_number(), "expected numeric physics value");
-    const auto x = v.get<double>();
-    require(std::isfinite(x), "non-finite physics value");
-    return x;
-}
-double number(const Json &obj, const char *key, double fallback) {
-    const auto found = obj.find(key);
-    return found == obj.end() || found->is_null() ? fallback : number(*found);
+    return found != obj.end() && !found->is_null() && (!found->is_boolean() || found->get<bool>());
 }
 Id index(const Json &v, std::size_t limit, Id min = 1) {
-    const auto x = number(v);
+    require(v.is_number(), "expected numeric physics index");
+    const auto x = v.get<double>();
     require(x >= min && x <= limit && x == std::floor(x), "physics index out of range");
     return static_cast<Id>(x);
-}
-Vec vec(const Json &row, std::size_t i = 0) {
-    return {number(item(row, i)), number(item(row, i + 1)), number(item(row, i + 2))};
-}
-Quat quat(const Json &row) {
-    return {number(item(row, 0)), number(item(row, 1)), number(item(row, 2)), number(item(row, 3))};
-}
-Quat normalized(Quat q) {
-    const auto length = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
-    return length < 1.e-8 ? Quat{} : Quat{q.x / length, q.y / length, q.z / length, q.w / length};
-}
-
-Pose relative(const Pose &base, const Pose &p) {
-    const auto inv = base.q.inverse();
-    return {inv.rotate(p.p - base.p), inv * p.q};
-}
-
-Pose compose(const Pose &base, const Pose &p) {
-    return {base.p + base.q.rotate(p.p), base.q * p.q};
 }
 
 bool finite(const Pose &p) {
@@ -78,268 +48,325 @@ bool finite(const Pose &p) {
     return std::isfinite(p.p.squared()) && std::isfinite(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
 }
 
-Rule parseRule(const Json &row, Id count, bool garment) {
-    Rule r{};
-    const auto &inputs = row.at("inputs");
-    require(inputs.is_array() && (inputs.size() == 1 || inputs.size() == 2), "invalid driver inputs");
-    for (const auto &in : inputs)
-        r.inputs.push_back({index(item(in, 0), count), index(item(in, 1), count), quat(item(in, 2))});
-    r.mode = flag(row, "mode") ? static_cast<int>(index(row.at("mode"), 3, 0)) : 0;
-    r.influence = number(row, "influence", 1);
-    const auto &axes = row.at("axes");
-    require(axes.is_array() && axes.size() == 3, "invalid driver axes");
-    for (std::size_t i = 0; i != 3; ++i) {
-        auto &curve = r.curves[i];
-        const auto &a = item(axes, i);
-        curve.first = number(item(a, 0));
-        curve.second = r.inputs.size() == 2 ? number(item(a, 1)) : 1;
-        curve.axis = r.inputs.size() == 2 ? index(item(a, 2), 3) - 1 : 0;
-        curve.kind = garment && flag(a, std::size_t{4}) ? index(item(a, 4), 4, 0) : 0;
-        const auto &points = item(a, 3);
-        require(points.is_array() && !points.empty() && points.size() <= 65536, "invalid curve points");
-        for (const auto &point : points) {
-            const auto angle = number(item(point, 0));
-            require(curve.knots.empty() || angle > curve.knots.back().angle, "unsorted curve points");
-            curve.knots.push_back({angle, vec(point, 1), {}});
-        }
-        if (curve.kind == 2 || curve.kind == 3) {
-            const auto &tangents = item(a, 5);
-            require(tangents.is_array() && tangents.size() == points.size(), "missing curve tangents");
-            for (std::size_t n = 0; n != tangents.size(); ++n)
-                curve.knots[n].tangent = vec(tangents[n]);
-        }
-    }
-    return r;
+Quat normalized(Quat q) {
+    const auto n = std::sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w);
+    return n < 1.e-8 ? Quat{} : Quat{q.x/n, q.y/n, q.z/n, q.w/n};
 }
 
-Joint parseJoint(const Json &row, Id count, std::size_t columns) {
-    Joint j{};
-    const auto &owners = item(row, 0);
-    require(owners.is_array() && owners.size() == 1, "invalid joint owner");
-    j.node = index(owners[0], count);
-    j.stiffness = number(item(row, 1));
-    j.damping = number(item(row, 2));
-    j.cosine = number(item(row, 3));
-    j.sine = number(item(row, 4));
-    j.radius = number(item(row, 5));
-    if (flag(row, std::size_t{6})) {
-        const auto &refs = item(row, 6);
-        require(refs.is_array(), "invalid joint collider references");
-        for (const auto &id : refs) {
-            // The Lua reference skips missing optional collider references.
-            const auto n = number(id);
-            if (n > 0 && n <= columns && n == std::floor(n))
-                j.contacts.push_back(static_cast<Id>(n) - 1);
-        }
-    }
-    j.hasDirection = flag(row, std::size_t{7});
-    if (j.hasDirection)
-        j.direction = vec(row, 7);
-    if (flag(row, std::size_t{10})) {
-        const auto kind = item(row, 10).get<std::string>();
-        require(kind == "HINGE" || kind == "ELLIPSE", "unsupported joint limit");
-        j.limit = kind == "HINGE" ? Limit::Hinge : Limit::Ellipse;
-        j.axis = vec(row, 13);
-        j.angleX = number(item(row, 11));
-        if (j.limit == Limit::Ellipse)
-            j.angleY = number(item(row, 12));
-    }
-    return j;
+// Scale the shortest rotation from the animated pose to the solved pose.
+Quat scaleRotation(Quat animated, Quat solved, double amplitude) {
+    const auto delta = solved * animated.inverse();
+    const Vec axis{delta.x, delta.y, delta.z};
+    const double length = std::sqrt(axis.squared());
+    if (length < 1.e-12)
+        return animated;
+    const double halfAngle = std::atan2(length, std::abs(delta.w)) * amplitude;
+    const double scale = (delta.w < 0 ? -1 : 1) * std::sin(halfAngle) / length;
+    return normalized(Quat{axis.x * scale, axis.y * scale, axis.z * scale, std::cos(halfAngle)} * animated);
 }
 
-// A rule-only V2 profile has no particle clock. Its observed pose still
-// follows the garment dependency graph, including guided parents/drivers.
-struct PoseDrivers {
-    explicit PoseDrivers(std::size_t count) : byNode(count + 1), poses(count + 1), rows(count + 1) {}
-
-    void bind(const Solver &solver) {
-        for (const auto &b : solver.bones)
-            byNode[b.id] = &b;
-        std::vector<std::vector<const Bone *>> dependents(byNode.size());
-        std::vector<unsigned char> pending(byNode.size());
-        for (const auto &bone : solver.bones) {
-            auto dependency = [&](Id id) {
-                if (byNode[id]) {
-                    dependents[id].push_back(&bone);
-                    ++pending[bone.id];
-                }
-            };
-            dependency(bone.parent);
-            if (bone.rule) {
-                for (const auto &driver : solver.rules[bone.rule - 1].inputs) {
-                    dependency(driver.node);
-                    dependency(driver.parent);
-                }
-            }
-            if (!pending[bone.id])
-                order.push_back(&bone);
-        }
-        for (std::size_t i = 0; i != order.size(); ++i) {
-            for (const auto *consumer : dependents[order[i]->id]) {
-                if (--pending[consumer->id] == 0)
-                    order.push_back(consumer);
-            }
-        }
-        require(order.size() == solver.bones.size(), "cyclic garment driver");
-    }
-
-    void apply(Solver &solver) {
-        for (auto id : solver.read)
-            poses[id] = solver.output[id] = solver.input[id];
-        for (const auto *bone : order) {
-            const auto &b = *bone;
-            auto &row = rows[b.id];
-            row = b.passive ? relative(solver.input[b.parent], solver.input[b.id]) : b.rest;
-            if (b.rule)
-                row.q = row.q * solver.rules[b.rule - 1].evaluate(poses);
-            poses[b.id] = compose(poses[b.parent], row);
-        }
-        for (const auto &b : solver.bones) {
-            auto row = rows[b.id];
-            // In the Lua host passive rows receive the live local
-            // rotation on writeback even when observed by another rule.
-            row.q = b.passive ? relative(solver.input[b.parent], solver.input[b.id]).q : normalized(row.q);
-            solver.output[b.id] = compose(solver.output[b.parent], row);
-        }
-    }
-
-    std::vector<const Bone *> byNode, order;
-    Poses poses, rows;
+constexpr std::string_view referenceChunks[] = {
+#include "ias_solver_chunks.inc"
 };
 
-void validateGarment(const Json &def, const Json &parents, const Solver &s, Id count) {
-    const auto &schedule = def.at("poseChainOrder");
-    require(schedule.is_array() && schedule.size() == s.chains.size(), "invalid garment chain schedule");
-    for (std::size_t i = 0; i != schedule.size(); ++i)
-        require(index(schedule[i], schedule.size()) == i + 1, "garment requires a coupled chain schedule");
-    require(parents.is_array() && parents.size() == count, "missing garment parent hierarchy");
+class Stack {
+  public:
+    explicit Stack(lua_State *lua) : lua_(lua), top_(lua_gettop(lua)) {}
+    ~Stack() { lua_settop(lua_, top_); }
+  private:
+    lua_State *lua_;
+    int top_;
+};
 
-    std::vector<unsigned char> locals(count + 1), physics(count + 1), solved(count + 1), targets(count + 1);
-    for (const auto &b : s.bones) {
-        locals[b.id] = true;
-        require(index(parents[b.id - 1], count, 0) == b.parent, "mismatched garment parent hierarchy");
-    }
-    for (const auto &ch : s.chains) {
-        physics[ch.attach] = ch.attach != 0;
-        for (std::size_t i = 0; i != ch.joints.size(); ++i) {
-            const auto &joint = ch.joints[i];
-            physics[joint.node] = true;
-            if (i || ch.swing)
-                solved[joint.node] = true;
-            for (const auto c : joint.contacts)
-                physics[s.cols[c].first] = physics[s.cols[c].second] = true;
+void pushJson(lua_State *lua, const Json &value, unsigned depth = 0) {
+    require(depth < 48 && lua_checkstack(lua, 4), "physics descriptor nesting too deep");
+    if (value.is_array()) {
+        lua_createtable(lua, static_cast<int>(value.size()), 0);
+        int i = 1;
+        for (const auto &child : value) {
+            pushJson(lua, child, depth + 1);
+            lua_rawseti(lua, -2, i++);
         }
+    } else if (value.is_object()) {
+        lua_createtable(lua, 0, static_cast<int>(value.size()));
+        for (const auto &[key, child] : value.items()) {
+            lua_pushlstring(lua, key.data(), key.size());
+            pushJson(lua, child, depth + 1);
+            lua_rawset(lua, -3);
+        }
+    } else if (value.is_boolean()) {
+        lua_pushboolean(lua, value.get<bool>());
+    } else if (value.is_number_integer() && !value.is_number_unsigned()) {
+        lua_pushinteger(lua, value.get<lua_Integer>());
+    } else if (value.is_number()) {
+        lua_pushnumber(lua, value.get<double>());
+    } else if (value.is_string()) {
+        const auto &str = value.get_ref<const std::string &>();
+        lua_pushlstring(lua, str.data(), str.size());
+    } else {
+        lua_pushnil(lua);
     }
-    const auto &definitions = def.at("rules");
-    for (std::size_t i = 0; i != s.rules.size(); ++i) {
-        const auto &r = definitions[i];
-        require(!flag(r, "physical") || s.chains.empty(), "physical feedback garment driver");
-        auto id = index(r.at("target"), count);
-        auto b = std::find_if(s.bones.begin(), s.bones.end(), [id](const Bone &bone) { return bone.id == id; });
-        require(b != s.bones.end() && b->rule == i + 1 && (s.chains.empty() || !b->passive) && !targets[id],
-                "garment requires a guided target");
-        targets[id] = true;
-    }
-    if (s.chains.empty())
+}
+
+void checkLua(lua_State *lua, int status) {
+    if (status == LUA_OK)
         return;
-    auto clear = [&](Id node, const std::vector<unsigned char> &restricted, bool checkTargets) {
-        for (Id traversed = 0; node != 0 && traversed < count; ++traversed) {
-            if (restricted[node] || (checkTargets && targets[node]))
-                return false;
-            node = index(parents[node - 1], count, 0);
-        }
-        return node == 0;
-    };
-    for (std::size_t i = 0; i != s.rules.size(); ++i) {
-        const auto &rule = s.rules[i];
-        for (const auto &driver : rule.inputs)
-            require(!locals[driver.node] && !locals[driver.parent] &&
-                        clear(driver.node, solved, true) && clear(driver.parent, solved, true),
-                    "garment driver reads a guided or simulated bone");
-    }
-    for (const auto &b : s.bones)
-        require(!b.rule || (targets[b.id] && clear(b.id, solved, false)), "garment target depends on physics");
-    for (Id id = 1; id <= count; ++id)
-        if (physics[id])
-            require(clear(id, targets, false), "physics reads a guided garment bone");
+    const auto *message = lua_tostring(lua, -1);
+    throw std::runtime_error(message ? message : "IAS 2.2.1 solver error");
 }
 
-std::unique_ptr<Solver> parseProfile(const Json &def, const Json &parents, Id count) {
-    require(!populated(def, "links"), "linked strip physics requires the coupled solver");
-    require(!populated(def, "dynamic"), "dynamic collider physics requires the coupled solver");
-    require(!flag(def, "contactSolver"), "continuous contact physics requires the swept solver");
-    auto s = std::make_unique<Solver>(count);
-    s->fixed = number(def, "fixed_dt", 1.0 / 60);
-    require(s->fixed >= 1.0 / 240 - 1.e-9 && s->fixed <= 1.0 / 15 + 1.e-8, "invalid fixed step");
-    const bool garment = flag(def, "poseVersion");
-    if (garment)
-        require(index(def.at("poseVersion"), 2, 2) == 2, "unsupported garment version");
-    for (const auto &id : array(def.at("sources")))
-        s->sources.push_back(index(id, count));
-    require(s->sources.size() <= count, "invalid source count");
-    for (const auto &row : array(def.at("rules")))
-        s->rules.push_back(parseRule(row, count, garment));
-    for (const auto &row : array(def.at("localBones"))) {
-        auto &b = s->bones.emplace_back();
-        b.id = index(item(row, 0), count);
-        b.parent = index(item(row, 1), count);
-        b.rest = {vec(item(row, 2)), quat(item(row, 3))};
-        b.rule = flag(row, std::size_t{4}) ? index(item(row, 4), s->rules.size()) : 0;
-        b.passive = flag(row, std::size_t{6});
+void pushPose(lua_State *lua, const Pose &pose) {
+    int i = 1;
+    for (auto x : {pose.p.x, pose.p.y, pose.p.z, pose.q.x, pose.q.y, pose.q.z, pose.q.w}) {
+        lua_pushnumber(lua, x);
+        lua_rawseti(lua, -2, i++);
     }
-    require(!s->bones.empty() && s->bones.size() <= count, "invalid animated bone count");
-    for (const auto &row : array(def.at("cols"))) {
-        auto &c = s->cols.emplace_back();
-        c.first = index(item(row, 0), count);
-        c.second = index(item(row, 1), count);
-        c.a = vec(row, 2);
-        c.b = vec(row, 5);
-        c.radius = number(item(row, 8));
-        c.type = static_cast<int>(index(item(row, 9), 2, 0));
-        c.inside = flag(row, std::size_t{10});
-        require(c.type != 2 || c.b.squared() >= 1.e-14, "zero plane normal");
-    }
-    for (const auto &row : array(def.at("chains"))) {
-        require(number(row, "segment_count", 0) == 0, "swept segment requires the swept solver");
-        auto &ch = s->chains.emplace_back();
-        ch.swing = flag(row, "root_swing");
-        ch.bend = flag(row, "bend");
-        ch.attach = flag(row, "attach") ? index(row.at("attach"), count) : 0;
-        ch.force = vec(row.at("force"));
-        const auto &joints = row.at("j");
-        require(joints.is_array() && joints.size() >= 2 && joints.size() <= count, "invalid chain length");
-        for (const auto &joint : joints)
-            ch.joints.push_back(parseJoint(joint, count, s->cols.size()));
-    }
-    require(!s->chains.empty() || !s->rules.empty(), "empty physics profile");
-    if (garment)
-        validateGarment(def, parents, *s, count);
-    s->prepare();
-    return s;
 }
+
+bool fieldFlag(lua_State *lua, int table, const char *name) {
+    lua_getfield(lua, table, name);
+    const bool result = lua_toboolean(lua, -1);
+    lua_pop(lua, 1);
+    return result;
+}
+
+bool fieldNonEmpty(lua_State *lua, int table, const char *name) {
+    lua_getfield(lua, table, name);
+    const bool result = lua_istable(lua, -1) && lua_rawlen(lua, -1) != 0;
+    lua_pop(lua, 1);
+    return result;
+}
+
+unsigned fieldInteger(lua_State *lua, int table, const char *name) {
+    lua_getfield(lua, table, name);
+    const auto result = static_cast<unsigned>(lua_tointeger(lua, -1));
+    lua_pop(lua, 1);
+    return result;
+}
+
 } // namespace
 
+struct PhysicsState::Reference {
+    std::unique_ptr<lua_State, decltype(&lua_close)> state{luaL_newstate(), lua_close};
+    lua_State *lua = state.get();
+    int bind = LUA_NOREF;
+    std::map<std::string, int> sharedKeys;
+    unsigned linked = 0;
+
+    Reference() {
+        if (!lua)
+            throw std::bad_alloc();
+        // Load only the trusted bundled module. Descriptors enter as tables.
+        luaL_requiref(lua, "_G", luaopen_base, 1);
+        lua_pop(lua, 1);
+        luaL_requiref(lua, LUA_MATHLIBNAME, luaopen_math, 1);
+        lua_pop(lua, 1);
+        luaL_requiref(lua, LUA_TABLIBNAME, luaopen_table, 1);
+        lua_pop(lua, 1);
+        luaL_requiref(lua, LUA_STRLIBNAME, luaopen_string, 1);
+        lua_pop(lua, 1);
+        lua_pushnil(lua);
+        lua_setglobal(lua, "dofile");
+        lua_pushnil(lua);
+        lua_setglobal(lua, "loadfile");
+        lua_pushnil(lua);
+        lua_setglobal(lua, "load");
+        auto chunk = referenceChunks;
+        checkLua(lua, lua_load(lua, [](lua_State *, void *context, std::size_t *size) -> const char * {
+            auto &next = *static_cast<const std::string_view **>(context);
+            if (next == std::end(referenceChunks)) {
+                *size = 0;
+                return nullptr;
+            }
+            *size = next->size();
+            return (next++)->data();
+        }, &chunk, "@ias_solver.lua", "t"));
+        checkLua(lua, lua_pcall(lua, 0, 1, 0));
+        lua_getfield(lua, -1, "bindProfile");
+        bind = luaL_ref(lua, LUA_REGISTRYINDEX);
+        lua_pop(lua, 1);
+    }
+
+    int scope() const {
+        const bool paired = std::any_of(sharedKeys.begin(), sharedKeys.end(),
+                                        [](const auto &key) { return key.second > 1; });
+        if (linked < 2 && !paired)
+            return 0;
+        lua_createtable(lua, 0, static_cast<int>(sharedKeys.size()) + 2);
+        for (const auto &[key, count] : sharedKeys) {
+            lua_pushboolean(lua, count > 1);
+            lua_setfield(lua, -2, key.c_str());
+        }
+        lua_pushboolean(lua, paired);
+        lua_setfield(lua, -2, "paired");
+        lua_pushboolean(lua, linked > 1);
+        lua_setfield(lua, -2, "components");
+        return lua_gettop(lua);
+    }
+};
+
 struct PhysicsState::Profile {
+    lua_State *lua = nullptr;
+    int state = LUA_NOREF;
     Json definition;
     std::string variant;
-    std::unique_ptr<Solver> solver;
-    std::unique_ptr<PoseDrivers> poseDrivers;
+    std::unique_ptr<Solver> points;
+    std::vector<std::string> shareKeys;
     std::vector<std::size_t> ids;
-    bool restart = true;
+    std::vector<Id> reads, writes;
+    Poses output;
+    unsigned resets = 0;
+    bool linked = false, shareable = false, restart = true;
+    int luaDefinition = LUA_NOREF;
+
+    ~Profile() {
+        if (lua)
+            luaL_unref(lua, LUA_REGISTRYINDEX, state);
+        if (lua && luaDefinition != LUA_NOREF)
+            luaL_unref(lua, LUA_REGISTRYINDEX, luaDefinition);
+    }
+
+    void bind(const Reference &reference, const Json &def, const Json &parents,
+              const std::vector<std::string> &boneNames) {
+        lua = reference.lua;
+        Stack stack(lua);
+        lua_rawgeti(lua, LUA_REGISTRYINDEX, reference.bind);
+        pushJson(lua, def);
+        lua_pushvalue(lua, -1);
+        luaDefinition = luaL_ref(lua, LUA_REGISTRYINDEX);
+        lua_createtable(lua, 0, static_cast<int>(reads.size()));
+        for (auto id : reads) {
+            lua_createtable(lua, 7, 0);
+            pushPose(lua, {});
+            lua_rawseti(lua, -2, id);
+        }
+        lua_createtable(lua, 0, static_cast<int>(reads.size()));
+        for (auto id : reads) {
+            if (boneNames.empty())
+                break;
+            lua_pushinteger(lua, id);
+            lua_setfield(lua, -2, boneNames[ids[id]].c_str());
+        }
+        const auto &name = variant.empty() ? std::string("avatar") : variant;
+        lua_pushlstring(lua, name.data(), name.size());
+        pushJson(lua, parents);
+        pushJson(lua, def.value("resourceVersion", Json()));
+        checkLua(lua, lua_pcall(lua, 6, 1, 0));
+
+        const auto ref = lua_gettop(lua);
+        lua_getfield(lua, ref, "root");
+        const auto root = lua_gettop(lua);
+        lua_rawgeti(lua, LUA_REGISTRYINDEX, luaDefinition);
+        const auto validated = lua_gettop(lua);
+        linked = fieldFlag(lua, validated, "links");
+        shareable = fieldFlag(lua, validated, "shareable");
+        if (!linked && !fieldFlag(lua, validated, "shareable") && !fieldFlag(lua, validated, "dynamic") &&
+            !fieldFlag(lua, validated, "contactSolver") && !fieldNonEmpty(lua, validated, "tailRecovery") &&
+            !fieldFlag(lua, root, "garment") && !fieldFlag(lua, root, "views")) {
+            try {
+                points = bindLuaPointSolver(lua, validated);
+            } catch (const std::exception &) {
+                // Valid IAS profiles outside the point solver keep the
+                // reference program and all of its dependencies.
+            }
+        }
+        if (!points && !linked && shareable) {
+            // Read the validated definition before releasing both temporary
+            // stack values. Share keys determine the per-frame Lua scope.
+            lua_getfield(lua, validated, "chains");
+            const auto len = lua_rawlen(lua, -1);
+            for (std::size_t i = 1; i <= len; ++i) {
+                lua_rawgeti(lua, -1, i);
+                lua_getfield(lua, -1, "shareKey");
+                if (const auto *key = lua_tostring(lua, -1))
+                    shareKeys.emplace_back(key);
+                lua_pop(lua, 2);
+            }
+            lua_pop(lua, 1);
+        }
+        lua_pop(lua, 2);
+        state = luaL_ref(lua, LUA_REGISTRYINDEX);
+    }
+
+    Result step(const Poses &samples, double dt, bool reset, int scope) {
+        if (points) {
+            for (auto id : points->read)
+                points->input[id] = samples[ids[id]];
+            try {
+                const auto result = points->step(dt, reset || restart);
+                if (std::all_of(writes.begin(), writes.end(), [&](Id id) { return finite(points->output[id]); }))
+                    return result;
+            } catch (const std::exception &) {
+                // Continue with a reset in the reference solver this frame.
+            }
+            points.reset();
+            restart = true;
+        }
+
+        Stack stack(lua);
+        lua_rawgeti(lua, LUA_REGISTRYINDEX, state);
+        const auto current = lua_gettop(lua);
+        lua_getfield(lua, current, "u");
+        lua_getfield(lua, -1, "input");
+        for (auto id : reads) {
+            lua_createtable(lua, 7, 0);
+            pushPose(lua, samples[ids[id]]);
+            lua_rawseti(lua, -2, id);
+        }
+        lua_pop(lua, 2);
+        if (reset || restart) {
+            lua_pushnil(lua);
+            lua_setfield(lua, current, "previous");
+        }
+        lua_getfield(lua, current, "step");
+        lua_pushvalue(lua, current);
+        lua_pushnumber(lua, dt);
+        if (scope && (shareable || linked))
+            lua_pushvalue(lua, scope);
+        else
+            lua_pushnil(lua);
+        checkLua(lua, lua_pcall(lua, 3, 0, 0));
+
+        const auto resetCount = fieldInteger(lua, current, "resets");
+        const Result result{static_cast<int>(fieldInteger(lua, current, "ticks")), resets != resetCount};
+        resets = resetCount;
+        lua_getfield(lua, current, "written");
+        for (auto id : writes) {
+            lua_rawgeti(lua, -1, id);
+            require(lua_istable(lua, -1), "missing IAS pose output");
+            std::array<double, 7> row;
+            int i = 1;
+            for (auto &x : row) {
+                lua_rawgeti(lua, -1, i++);
+                int numeric = 0;
+                x = lua_tonumberx(lua, -1, &numeric);
+                lua_pop(lua, 1);
+                require(numeric && std::isfinite(x), "non-finite IAS pose output");
+            }
+            output[id] = {{row[0], row[1], row[2]}, {row[3], row[4], row[5], row[6]}};
+            lua_pop(lua, 1);
+        }
+        return result;
+    }
+
+    const Pose &pose(Id id) const { return points ? points->output[id] : output[id]; }
 };
 
 PhysicsState::PhysicsState() = default;
 PhysicsState::~PhysicsState() = default;
 
 void PhysicsState::configure(const Json &definitions, const std::unordered_set<std::string> &activeVariants,
-                             std::size_t boneCount) {
-    require(definitions.is_array() && boneCount <= 65536, "invalid physics profiles or skeleton size");
+                             std::size_t boneCount, const std::vector<std::string> &boneNames) {
+    require(definitions.is_array() && boneCount <= 65536 &&
+            (boneNames.empty() || boneNames.size() == boneCount), "invalid physics profiles or skeleton size");
     std::vector<std::unique_ptr<Profile>> next;
     std::vector<PhysicsIssue> issues;
     for (const auto &definition : definitions) {
         std::string variant;
         try {
-            variant = definition.value("fid", std::string{});
+            const auto fid = definition.find("fid");
+            if (fid != definition.end() && !fid->is_null())
+                variant = fid->get<std::string>();
             if (!variant.empty() && !activeVariants.count(variant))
                 continue;
             auto existing = std::find_if(profiles_.begin(), profiles_.end(), [&](const auto &previous) {
@@ -351,6 +378,35 @@ void PhysicsState::configure(const Json &definitions, const std::unordered_set<s
             }
             const auto &def = definition.at("definition");
             const auto count = index(def.at("count"), 65536);
+            if (def.contains("links")) {
+                for (const auto &link : array(def.at("links")))
+                    require(link.is_array() && link.size() >= 4, "invalid strand link");
+            }
+            if (def.contains("dynamic")) {
+                for (const auto &dynamic : array(def.at("dynamic")))
+                    require(dynamic.is_array() && dynamic.size() >= 2, "invalid dynamic collider");
+            }
+            if (flag(def, "poseVersion")) {
+                std::map<Id, std::vector<Id>> dependencies;
+                for (const auto &rule : array(def.at("rules"))) {
+                    if (!rule.contains("target")) continue;
+                    const auto target = index(rule.at("target"), count);
+                    for (const auto &driver : array(rule.at("inputs"))) {
+                        dependencies[target].push_back(index(item(driver, 0), count));
+                        dependencies[target].push_back(index(item(driver, 1), count));
+                    }
+                }
+                std::map<Id, unsigned char> visiting, visited;
+                std::function<void(Id)> visit = [&](Id node) {
+                    if (visiting[node]) throw std::invalid_argument("cyclic garment driver");
+                    if (visited[node]) return;
+                    visiting[node] = 1;
+                    for (const auto input : dependencies[node]) visit(input);
+                    visiting[node] = 0;
+                    visited[node] = 1;
+                };
+                for (const auto &[target, _] : dependencies) visit(target);
+            }
             auto profile = std::make_unique<Profile>();
             profile->ids.resize(count + 1, absent);
             for (const auto &pair : array(definition.at("ids"))) {
@@ -358,19 +414,38 @@ void PhysicsState::configure(const Json &definitions, const std::unordered_set<s
                 require(profile->ids[local] == absent, "duplicate physics node mapping");
                 profile->ids[local] = index(item(pair, 1), boneCount) - 1;
             }
-            const auto parents = definition.find("parents");
-            static const Json noParents;
-            profile->solver = parseProfile(def, parents != definition.end() ? *parents : noParents, count);
-            if (profile->solver->chains.empty() && flag(def, "poseVersion")) {
-                profile->poseDrivers = std::make_unique<PoseDrivers>(count);
-                profile->poseDrivers->bind(*profile->solver);
+            for (Id id = 1; id <= count; ++id)
+                if (profile->ids[id] != absent)
+                    profile->reads.push_back(id);
+            for (const auto &row : array(def.at("localBones"))) {
+                const auto id = index(item(row, 0), count);
+                const auto parent = index(item(row, 1), count);
+                require(profile->ids[id] != absent && profile->ids[parent] != absent, "missing physics output mapping");
+                profile->writes.push_back(id);
             }
-            for (auto id : profile->solver->read)
-                require(profile->ids[id] != absent, "missing physics source mapping");
-            for (const auto &b : profile->solver->bones)
-                require(profile->ids[b.id] != absent, "missing physics output mapping");
+            auto checkInput = [&](const Json &id) {
+                require(profile->ids[index(id, count)] != absent, "missing physics source mapping");
+            };
+            for (const auto &id : array(def.at("sources"))) checkInput(id);
+            for (const auto &row : array(def.at("rules")))
+                for (const auto &driver : array(row.at("inputs"))) {
+                    checkInput(item(driver, 0));
+                    checkInput(item(driver, 1));
+                }
+            for (const auto &row : array(def.at("cols"))) {
+                checkInput(item(row, 0));
+                checkInput(item(row, 1));
+            }
+            for (const auto &row : array(def.at("chains")))
+                for (const auto &joint : array(row.at("j")))
+                    for (const auto &id : array(item(joint, 0))) checkInput(id);
+
             profile->variant = variant;
             profile->definition = definition;
+            profile->output.resize(count + 1);
+            if (!reference_)
+                reference_ = std::make_unique<Reference>();
+            profile->bind(*reference_, def, definition.value("parents", Json()), boneNames);
             next.push_back(std::move(profile));
         } catch (const std::exception &e) {
             issues.push_back({variant, e.what()});
@@ -382,11 +457,18 @@ void PhysicsState::configure(const Json &definitions, const std::unordered_set<s
     profiles_ = std::move(next);
     issues_ = std::move(issues);
     sampleIndices_.clear();
+    if (reference_) {
+        reference_->sharedKeys.clear();
+        reference_->linked = 0;
+    }
     for (const auto &p : profiles_) {
-        for (auto id : p->solver->read)
+        for (auto id : p->reads)
             sampleIndices_.push_back(p->ids[id]);
-        for (const auto &bone : p->solver->bones)
-            sampleIndices_.push_back(p->ids[bone.id]);
+        if (!p->points) {
+            reference_->linked += p->linked;
+            for (const auto &key : p->shareKeys)
+                ++reference_->sharedKeys[key];
+        }
     }
     std::sort(sampleIndices_.begin(), sampleIndices_.end());
     sampleIndices_.erase(std::unique(sampleIndices_.begin(), sampleIndices_.end()), sampleIndices_.end());
@@ -401,62 +483,57 @@ void PhysicsState::reset() {
         p->restart = true;
 }
 
-const PhysicsFrame &PhysicsState::step(const Poses &animated, const Pose &componentWorld, std::size_t centerIndex,
-                                       double skinScale, double inertia, double dt, bool enabled) {
+const PhysicsFrame &PhysicsState::step(const Poses &animated, const Pose &componentWorld, double skinScale,
+                                       double amplitude, double dt, bool enabled) {
     std::fill(frame_.written.begin(), frame_.written.end(), 0);
     frame_.ticks = frame_.resets = 0;
-    if (!enabled || profiles_.empty()) {
+    if (!enabled || profiles_.empty() || amplitude <= 0) {
         reset();
         return frame_;
     }
-    require(animated.size() == frame_.poses.size() && centerIndex < animated.size(), "invalid physics pose size");
+    require(animated.size() == frame_.poses.size(), "invalid physics pose size");
     require(std::isfinite(dt) && dt >= 0 && std::isfinite(skinScale) && skinScale > 0 &&
-                std::isfinite(inertia) && finite(componentWorld) && finite(animated[centerIndex]),
+                std::isfinite(amplitude) && finite(componentWorld),
             "invalid physics frame");
+    amplitude = std::min(amplitude, 3.0);
     const auto origin = componentWorld.p;
     const auto basis = componentWorld.q;
     const auto inverse = basis.inverse();
-    const auto anchor = origin + basis.rotate(animated[centerIndex].p);
     const auto factor = 100 * skinScale;
     const bool restart = !hasOrigin_ || (origin - origin_).squared() > 90000 || scale_ != skinScale;
-    follow_ = restart ? Vec{} : follow_ + (anchor - anchor_) * (1 - std::clamp(inertia, 0.0, 1.0));
     origin_ = origin;
-    anchor_ = anchor;
     scale_ = skinScale;
     hasOrigin_ = true;
-    const auto offset = origin - follow_;
     for (auto id : sampleIndices_) {
         const auto &anim = animated[id];
         require(finite(anim), "non-finite animated physics input");
-        const auto point = offset + basis.rotate(anim.p);
-        const auto turn = basis * anim.q;
+        const auto point = origin + basis.rotate(anim.p);
+        const auto turn = normalized(basis * anim.q);
         samples_[id] = {{-point.x / factor, point.y / factor, point.z / factor},
                         {turn.x, -turn.y, -turn.z, turn.w}};
     }
+    require(reference_ != nullptr, "physics reference solver is unavailable");
+    Stack stack(reference_->lua);
+    const auto scope = reference_ ? reference_->scope() : 0;
     for (auto &profile : profiles_) {
-        auto &solver = *profile->solver;
-        for (auto id : solver.read)
-            solver.input[id] = samples_[profile->ids[id]];
-        Result result{};
-        if (profile->poseDrivers)
-            profile->poseDrivers->apply(solver);
-        else
-            result = solver.step(dt, restart || profile->restart);
+        const auto result = profile->step(samples_, dt, restart, scope);
         profile->restart = false;
         frame_.ticks += result.ticks;
         frame_.resets += result.reset;
-        for (const auto &b : solver.bones) {
-            const auto global = profile->ids[b.id];
-            const auto &o = solver.output[b.id];
+        for (const auto id : profile->writes) {
+            const auto global = profile->ids[id];
+            const auto &o = profile->pose(id);
             const auto d = o.p - samples_[global].p;
             const auto point = Vec{-d.x, d.y, d.z} * factor;
-            const auto rot = inverse * Quat{o.q.x, -o.q.y, -o.q.z, o.q.w};
+            const auto rot = normalized(inverse * Quat{o.q.x, -o.q.y, -o.q.z, o.q.w});
             if (!finite({point, rot}) || point.squared() >= 62500 || std::abs(rot.w) > 1.001) {
                 reset();
                 throw std::runtime_error("Physics output diverged for variant " + profile->variant +
-                                         " at node " + std::to_string(b.id));
+                                         " at node " + std::to_string(id));
             }
-            frame_.poses[global] = {animated[global].p + inverse.rotate(point), rot};
+            const auto &base = animated[global];
+            frame_.poses[global] = {base.p + inverse.rotate(point * amplitude),
+                                    amplitude == 1 ? rot : scaleRotation(base.q, rot, amplitude)};
             frame_.written[global] = true;
         }
     }

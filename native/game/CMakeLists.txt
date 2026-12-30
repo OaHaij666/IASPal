@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
-    project(IASPalNative LANGUAGES CXX)
+    project(IASPalNative LANGUAGES C CXX)
     include(CTest)
 endif()
 
@@ -23,10 +23,23 @@ if(NOT TARGET nlohmann_json::nlohmann_json)
     endif()
 endif()
 
+include(../lua54.cmake)
+set(iaspal_solver "${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/ias_solver.lua")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${iaspal_solver}")
+file(READ "${iaspal_solver}" reference_source)
+string(LENGTH "${reference_source}" reference_length)
+set(reference_chunks "")
+foreach(offset RANGE 0 "${reference_length}" 8192)
+    string(SUBSTRING "${reference_source}" "${offset}" 8192 chunk)
+    string(APPEND reference_chunks "R\"iaspal(${chunk})iaspal\",\n")
+endforeach()
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ias_solver_chunks.inc" CONTENT "@reference_chunks@" @ONLY NEWLINE_STYLE LF)
+
 add_library(iaspal_game STATIC
-    ../solver.cpp ../curves.cpp
+    ../solver.cpp ../curves.cpp ../lua_points.cpp
     pose.cpp physics.cpp wardrobe.cpp session.cpp window.cpp)
-target_link_libraries(iaspal_game PUBLIC nlohmann_json::nlohmann_json)
+target_link_libraries(iaspal_game PUBLIC nlohmann_json::nlohmann_json PRIVATE ig_lua54)
+target_include_directories(iaspal_game PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_features(iaspal_game PUBLIC cxx_std_17)
 target_include_directories(iaspal_game PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 set_target_properties(iaspal_game PROPERTIES POSITION_INDEPENDENT_CODE ON)

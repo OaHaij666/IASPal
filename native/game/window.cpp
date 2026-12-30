@@ -88,20 +88,22 @@ void Window::button(std::string_view label, WidgetRect rect, std::optional<Input
         controls_.push_back({surface_->hit_target(rect), fill, std::move(*input), background});
 }
 
-void Window::inertia_slider(WidgetRect rect) {
+void Window::physics_amplitude_slider(WidgetRect rect) {
+    constexpr int maximum = 300;
+    constexpr int stepValue = 10;
+    constexpr int steps = maximum / stepValue;
     surface_->text({rect.x, rect.y - 26, rect.width, 24},
-                   "惯性 " + std::to_string(model_.inertia) + "%", 14, teal, TextAlign::Left);
+                   "物理幅度 " + std::to_string(model_.physicsAmplitude) + "%", 14, teal, TextAlign::Left);
     surface_->fill({rect.x, rect.y + rect.height / 2 - 2, rect.width, 4}, control);
-    const double stepWidth = (rect.width - 8) / 20;
-    for (int step = 0; step <= 20; ++step) {
-        const int value = step * 5;
-        const double x = rect.x + std::floor(step * stepWidth);
-        const auto color = std::abs(model_.inertia - value) <= 2 ? teal : dim;
-        auto* fill = surface_->fill({x, rect.y + rect.height / 2 - 7, 8, 14}, color);
+    const double stepWidth = (rect.width - 8) / static_cast<double>(steps);
+    for (int step = 0; step <= steps; ++step) {
+        const int value = step * stepValue;
         const double center = rect.x + 4 + step * stepWidth;
+        const auto color = step == std::lround(model_.physicsAmplitude / double(stepValue)) ? teal : dim;
+        auto* fill = surface_->fill({center - 1, rect.y + rect.height / 2 - 7, 2, 14}, color);
         const double left = step == 0 ? rect.x : center - stepWidth / 2;
-        const double right = step == 20 ? rect.x + rect.width : center + stepWidth / 2;
-        Action action{Command::InertiaSet, 0, 1, value, {}};
+        const double right = step == steps ? rect.x + rect.width : center + stepWidth / 2;
+        Action action{Command::PhysicsAmplitudeSet, 0, 1, value, {}};
         controls_.push_back({surface_->hit_target({left, rect.y, right - left, rect.height}),
                              fill, std::move(action), color});
     }
@@ -210,9 +212,9 @@ void Window::render() {
            model_.sim ? std::optional<Input>(command(Command::Physics)) : std::nullopt,
            control, model_.physics ? teal : dim, 14);
     if (model_.sim)
-        inertia_slider({329, base + 30, 147, 38});
+        physics_amplitude_slider({329, base + 30, 147, 38});
     else
-        button("惯性 —", {329, base + 24, 147, 45}, std::nullopt, control, dim, 14);
+        button("物理幅度 —", {329, base + 24, 147, 45}, std::nullopt, control, dim, 14);
     button(expressions_ ? "重置表情" : "重置差分", {483, base + 24, 140, 45},
            command(expressions_ ? Command::FaceReset : Command::ResetOptions), control, white, 14);
     button(preview ? "退出预览" : "并排预览", {25, base + 84, 220, 54},

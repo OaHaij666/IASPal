@@ -8,7 +8,7 @@ local chunk=src:sub(1,assert(src:find('local function report%('))-1)
 local entry=assert(loadstring(chunk..[[
 return function(data,module)
     avatar,solver=data,module
-    return configurePhysics,simulate
+    return configurePhysics,simulate,scalePhysicsRotation
 end]]))
 local init=setfenv(entry,setmetatable({require=function() return {} end},{__index=_G}))()
 local function def(h,contact)
@@ -19,8 +19,8 @@ local function def(h,contact)
         cols={{1,1,.2,0,-.5,.2,0,-.5,.04,0}},
         chains={{force={0,0,0},j={a,b},segment_count=contact and 1 or nil}}}
 end
-local function replay(mode,h,fps,contact)
-    local data={scale=1,inertiaMode=mode,profiles={{ids={{1,1},{2,2}},definition=def(h,contact)}}}
+local function replay(amplitude,h,fps,contact)
+    local data={scale=1,physicsAmplitude=amplitude,profiles={{ids={{1,1},{2,2}},definition=def(h,contact)}}}
     local configure,simulate=init(data,solver)
     local q={X=0,Y=0,Z=0,W=1}
     local origin={X=100005,Y=200005,Z=345}
@@ -58,12 +58,12 @@ end
 for _,hz in ipairs({60,120}) do
     for _,fps in ipairs({30,60,90,144}) do
         local h=1/hz
-        local native=replay(3,h,fps,false)
-        local tuned=replay(1,h,fps,false)
-        local soft=replay(2,h,fps,false)
-        assert(soft>0 and soft<tuned and tuned<native)
-        print(('solver %d Hz @ %d FPS, lateral peaks: %.3f / %.3f / %.3f cm'):format(hz,fps,native,tuned,soft))
-        replay(3,h,fps,true)
+        local normal=replay(1,h,fps,false)
+        local low=replay(.65,h,fps,false)
+        local high=replay(3,h,fps,false)
+        assert(normal>0 and math.abs(low-.65*normal)<1e-8 and math.abs(high-3*normal)<1e-8)
+        print(('solver %d Hz @ %d FPS, lateral peaks at 65 / 100 / 300 percent: %.3f / %.3f / %.3f cm'):format(hz,fps,low,normal,high))
+        replay(1,h,fps,true)
     end
 end
 -- On a display-only frame, a turn must carry the visible shape around its root.
@@ -87,13 +87,13 @@ for _,s in ipairs({obj,other}) do s.step(s,1/240);assert(s.ticks==0) end
 assert(math.abs(obj.written[2][1]-.06)<1e-8)
 assert(math.abs(obj.written[2][2]-other.written[2][1]+.06)<1e-8)
 assert(not pcall(solver.bindProfile,def(0),input,{}))
-print('PASS fixed rates, display interpolation, root-space rotation, contact routing, inertia and resets')
+print('PASS fixed rates, display interpolation, root-space rotation, contact routing, amplitude and resets')
 
 -- A persistent garment keeps its two samples when an unrelated route changes.
 local data={scale=1,profiles={
     {fid='a',ids={{1,1},{2,2}},definition=def(1/60)},
     {fid='b',ids={{1,1},{2,3}},definition=def(1/120)}}}
-local configure,simulate=init(data,solver)
+local configure,simulate,scaleRotation=init(data,solver)
 local q={X=0,Y=0,Z=0,W=1}
 local origin={X=60,Y=0,Z=0}
 local function node(name,z) return {p={X=0,Y=0,Z=z},final=q,name=name} end
@@ -109,12 +109,20 @@ for i=0,120 do
 end
 assert(s.steps==182 and s.resets==2)
 local a=s.sim[1].state
-for _,mode in ipairs({2,3,1}) do
-    data.inertiaMode=mode
+s.frames=s.frames+1
+data.physicsAmplitude=1
+simulate(s,0)
+local x=s.links[2].simP.X
+assert(math.abs(x)>1e-4)
+for _,amplitude in ipairs({.4,3,.65}) do
+    data.physicsAmplitude=amplitude
     s.frames=s.frames+1
-    local x=s.links[2].simP.X
     simulate(s,0)
-    assert(s.resets==2 and math.abs(x-s.links[2].simP.X)<1e-8)
+    assert(s.resets==2 and math.abs(amplitude*x-s.links[2].simP.X)<1e-8)
+    local base={X=0,Y=0,Z=math.sin(.2),W=math.cos(.2)}
+    local solved={X=0,Y=0,Z=-math.sin(.5),W=-math.cos(.5)}
+    scaleRotation(solved,base,amplitude,{},{})
+    assert(math.abs(math.atan2(solved.Z,solved.W)-(.2+.3*amplitude))<1e-8)
 end
 configure(s,{a=true})
 s.frames=s.frames+1
@@ -124,4 +132,13 @@ configure(s,{a=true,b=true})
 s.frames=s.frames+1
 simulate(s,1/60)
 assert(s.sim[1].state==a and s.resets==3 and s.links[3].simFrame==s.frames)
-print('PASS simultaneous rates, continuous inertia changes and per-profile switch history')
+local steps=s.steps
+data.physicsAmplitude=0
+s.frames=s.frames+1
+simulate(s,1/60)
+assert(s.steps==steps and s.links[2].simFrame~=s.frames and s.links[3].simFrame~=s.frames)
+data.physicsAmplitude=1
+s.frames=s.frames+1
+simulate(s,0)
+assert(s.resets==5 and s.links[2].simFrame==s.frames)
+print('PASS simultaneous rates, live amplitude changes, zero amplitude and per-profile switch history')

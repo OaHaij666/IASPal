@@ -506,9 +506,9 @@ def build(args,work,prepared=None):
     progress(args,f"{report['bones']} 根骨骼，{report['groups']} 组差分，{report['chains']} 条物理链")
     if dry:
         return report
-    if dll is not None:
-        check(not meta['profiles'], '此原生测试版尚未支持当前附加骨物理。请用 Lua 模式保留物理，'
-              '或显式使用 --no-physics 导出仅含外观的测试包。')
+    if dll is not None and meta['profiles']:
+        warnings.append('原生预览会在游戏日志中列出无法运行的附加骨物理配置。'
+                        '这类部件仍显示外观，完整物理可用 Lua 模式导出。')
     meta.update(skin=dict(id=m['model'].get('id',directory),name=m['model']['name'],
                           author=m.get('author',''),body=body,head=head),
                 chosen=chosen,options=domains,gripData=m.get('authorGrips'),

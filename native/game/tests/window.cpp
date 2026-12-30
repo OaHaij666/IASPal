@@ -118,10 +118,15 @@ int main() {
     action = window.tick();
     require(action && action->command == Command::FaceSet && action->key == "smile"
         && action->value && std::abs(*action->value - .8) < .001, "face slider action incorrect");
-    surface.press(478 - 4, 370);
+    require(surface.has_label("物理幅度 65%"), "physics amplitude label missing");
+    surface.press(330, 370);
     action = window.tick();
-    require(action && action->command == Command::InertiaSet && action->value == 100,
-        "inertia slider maximum unreachable");
+    require(action && action->command == Command::PhysicsAmplitudeSet && action->value == 0,
+        "physics amplitude slider minimum unreachable");
+    surface.press(474, 370);
+    action = window.tick();
+    require(action && action->command == Command::PhysicsAmplitudeSet && action->value == 300,
+        "physics amplitude slider maximum unreachable");
     surface.press(570, 32);
     require(!window.tick() && !window.visible() && !surface.opened, "close left widget active");
 

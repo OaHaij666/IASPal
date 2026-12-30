@@ -38,7 +38,7 @@ Linux 交叉编译时在配置命令中传入 Windows x64 CMake 工具链，用 
 
 ## 纯 C++ 游戏端预览
 
-该分支用 C++ 处理衣橱、换肤、姿态、表情和普通物理。Python 转换器沿用现有流程，默认仍生成玩家发行版使用的 Lua 游戏端。预览未完成 UE4SS 游戏内验证，复杂物理还缺关联布条、动态碰撞、连续扫掠碰撞和依赖同一步物理输出的衣物驱动。预览导出仅提供外观和表情。
+该分支用 C++ 处理衣橱、换肤、姿态、表情和骨骼物理。Python 转换器默认仍导出 Lua 游戏端。普通点约束链使用 C++ 快速求解器，关联条带、动态碰撞、连续扫掠、衣物驱动和共享时钟等复杂配置直接嵌入 IAS 2.2.1 Lua 参考求解器，保持完整机制与求解顺序。原生运行时不会因复杂物理降级为无物理外观，只有描述本身无效时才记录绑定错误。
 
 不依赖游戏的原生测试可在 Linux 或 Windows 上运行，需要 CMake 3.22 和 C++17 编译器。首次配置拉取固定版本的 nlohmann/json，也可通过 `-DIASPAL_JSON_SOURCE=<本地源码目录>` 传入 3.12.0。
 
@@ -56,7 +56,7 @@ cmake --build local/native-ue4ss --target IASPalNative
 cmake --install local/native-ue4ss --component iaspal-native --prefix .
 ```
 
-安装目标将 DLL 放到 `runtime/IASPalNative.dll`。开发者可用 `--game-runtime native --no-physics` 导出外观测试 ZIP，并在备份现有衣橱后放入隔离游戏目录。先检查原生管理器加载、F4、骑乘和连续换肤，再测帧耗时。只有本地预览打包使用 `python build/release.py --native-preview`。
+安装目标将 DLL 放到 `runtime/IASPalNative.dll`。使用 `--game-runtime native` 导出含物理的预览 ZIP，或追加 `--no-physics` 导出外观测试 ZIP。在隔离游戏目录中使用原生管理器测试，安装方式见导出包内的 `INSTALL.txt`。本地预览打包使用 `python build/release.py --native-preview`。
 
 ## 回归和打包
 
@@ -71,7 +71,7 @@ python build/release.py
 
 建议从两端发行包分别导出同一套带物理的皮肤，对照安装包中的 ias_physics.dll 和 Lua。两个打包脚本均可在命令末尾附加一个 IAS 2.2.1 SDK 源码 ZIP 路径，替换默认的仓库求解器。发布时会校验全部 Lua 与 runtime/ 一致。Windows 跨平台构建脚本使用独立的 Wine 前缀，会下载并校验 Python 安装组件和依赖。原生 Windows 构建见 build/windows.spec 顶部说明。仅运行源码时可使用 `--solver` 指定物理归档。
 
-测试脚本默认运行转换器与采集器的 Python 用例，以及 Lua 衣橱和骨架测试。默认验证仓库求解器的惯性、动态碰撞、衣物曲线、多部件和表情时序。也可显式传入打包后的求解器路径。实际游戏画面、动作接缝和连续换肤仍需单独验证。
+测试脚本默认运行转换器与采集器的 Python 用例，以及 Lua 衣橱和骨架测试。默认验证仓库运行时的物理幅度、动态碰撞、衣物曲线、多部件和表情时序。也可显式传入打包后的求解器路径。实际游戏画面、动作接缝和连续换肤仍需单独验证。
 
 ## 发行清单
 

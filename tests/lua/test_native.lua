@@ -116,6 +116,16 @@ for kind=0,4 do
     compare(d,clone(input),{0,1,2,0},false)
 end
 do
+    -- Shareable ordinary chains must retain the Lua host so duplicate units
+    -- can exchange their animation samples through the shared scope.
+    local d,input=chain()
+    d.shareable=true
+    d.chains[1].shareKey=string.rep('s',64)
+    d.chains[1].shareInputs={1}
+    d.chains[1].shareColliders={}
+    compare(d,input,nil,false)
+end
+do
     local d,input=chain()
     d.chains[1].segment_count=1
     d.chains[1].j[2][7]={1}
@@ -167,7 +177,7 @@ end]],'@manager','t',env))()
     return function(frame)
         if frame==31 then configure(s,{a=true}) end
         if frame==55 then configure(s,{a=true,b=true}) end
-        if frame==67 then data.inertiaValue=.35 end
+        if frame==67 then data.physicsAmplitude=.35 end
         origin.X=100000+math.sin(frame*.14)*25
         s.frames=frame
         simulate(s,1/90)

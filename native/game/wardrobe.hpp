@@ -66,8 +66,7 @@ struct Skin {
     Routes chosen;
     std::vector<VariantGroup> groups;
     FaceState face;
-    double inertia{.65};
-    int inertiaPreset{};
+    double physicsAmplitude{.65};
     bool physicsEnabled{true};
 
   private:
@@ -94,8 +93,7 @@ enum class Command {
     Preview,
     Compensation,
     Physics,
-    InertiaPreset,
-    InertiaSet,
+    PhysicsAmplitudeSet,
     FaceSet,
     FaceOption,
     FaceReset
@@ -129,7 +127,7 @@ struct WardrobeModel {
     std::vector<WardrobeRow> groups;
     std::vector<FaceRow> face;
     Mode mode{Mode::Original};
-    int inertia{65};
+    int physicsAmplitude{65};
     bool compensation{true};
     bool sim{};
     bool physics{};

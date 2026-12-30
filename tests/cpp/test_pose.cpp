@@ -166,10 +166,21 @@ void test_limbs_and_writes() {
     check(pose.writes(render,true).size() == render.size(),"force commit did not refresh leaders");
 }
 
+void test_reference_display_names() {
+    Fixture f;
+    f.reference.front().name = "Root";
+    f.reference[1].name = "Pelvis";
+    Pose pose(f.avatar, f.reference);
+    check(pose.source_names().at(0) == "Root", "root FName display case was lost");
+    check(pose.source_names().at(1) == "Pelvis", "pelvis FName display case was lost");
+    check(f.samples(pose).size() == f.reference.size(), "FName display case changed bone matches");
+}
+
 } // namespace
 
 int main() {
     test_face_and_physics();
     test_limbs_and_writes();
+    test_reference_display_names();
     std::cout << "PASS native pose mapping, arm and leg IK, face timing and values, physics descendants, palette writes\n";
 }

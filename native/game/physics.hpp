@@ -32,23 +32,25 @@ class PhysicsState {
     PhysicsState(const PhysicsState &) = delete;
     PhysicsState &operator=(const PhysicsState &) = delete;
     void configure(const nlohmann::json &profiles, const std::unordered_set<std::string> &activeVariants,
-                   std::size_t boneCount);
+                   std::size_t boneCount, const std::vector<std::string> &boneNames = {});
     void reset();
     // Poses are in UE component space (cm), with zero-based global indices.
     // The returned view belongs to this object until its next update.
-    const PhysicsFrame &step(const Poses &animated, const Pose &componentWorld, std::size_t centerIndex,
-                             double skinScale, double inertia, double dt, bool enabled = true);
+    const PhysicsFrame &step(const Poses &animated, const Pose &componentWorld, double skinScale,
+                             double amplitude, double dt, bool enabled = true);
     const std::vector<PhysicsIssue> &issues() const { return issues_; }
     bool active() const { return !profiles_.empty(); }
 
   private:
+    struct Reference;
     struct Profile;
+    std::unique_ptr<Reference> reference_;
     std::vector<std::unique_ptr<Profile>> profiles_;
     std::vector<PhysicsIssue> issues_;
     Poses samples_;
     std::vector<std::size_t> sampleIndices_;
     PhysicsFrame frame_;
-    Vec origin_, anchor_, follow_;
+    Vec origin_;
     double scale_ = 0;
     bool hasOrigin_ = false;
 };

@@ -7,6 +7,7 @@ import struct
 import tempfile
 import unittest
 from unittest.mock import patch as mock
+import zipfile
 
 import convert
 from ias_read import archive, descriptor_tables, uid, num
@@ -59,15 +60,18 @@ class GarmentTests(unittest.TestCase):
             self.assertEqual(dict(a['ids'])[1],dict(b['ids'])[1])
             self.assertNotEqual(dict(a['ids'])[3],dict(b['ids'])[3])
 
-            previous = root/'previous.zip'
-            previous.write_bytes(b'old install package')
+            output = root/'native.zip'
+            dll = root/'native.dll'
+            dll.write_bytes(b'test module')
             log = StringIO()
-            with mock.object(convert, 'native_runtime', return_value=root/'unloaded.dll'), redirect_stdout(log):
+            with mock.object(convert, 'native_runtime', return_value=dll), redirect_stdout(log):
                 result = convert.main([str(root/'dressed'), '--materials', str(materials),
-                                       '--game-runtime', 'native', '--json', '--force', '-o', str(previous)])
-            self.assertEqual(result, 1)
-            self.assertIn('附加骨物理', json.loads(log.getvalue())['error'])
-            self.assertEqual(previous.read_bytes(), b'old install package')
+                                       '--game-runtime', 'native', '--json', '-o', str(output)])
+            self.assertEqual(result, 0, log.getvalue())
+            with zipfile.ZipFile(output) as package:
+                descriptor = next(name for name in package.namelist() if name.endswith('/avatar.json'))
+                profiles = json.loads(package.read(descriptor))['profiles']
+                self.assertEqual(profiles, meta['profiles'])
 
     def test_invalid_schedule_driver_and_tangents(self):
         for fault in ('order','driver','slope'):

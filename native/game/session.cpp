@@ -62,11 +62,14 @@ void Session::abandon() noexcept {
 
 WardrobeModel Session::model() const {
     auto result = wardrobe_.model();
-    if (!outfit_) {
-        result.mode = Mode::Original;
-        result.sim = result.physics = false;
-    }
+    if (!outfit_) result.mode = Mode::Original;
+    result.sim = physics_available();
+    result.physics = result.sim && !outfit_->physicsFailed && wardrobe_.current()->physicsEnabled;
     return result;
+}
+
+bool Session::physics_available() const noexcept {
+    return outfit_ && outfit_->physics.active();
 }
 
 void Session::release() noexcept {
@@ -75,17 +78,18 @@ void Session::release() noexcept {
     auto cleanup = [&](auto fn) {
         try { fn(); } catch (const std::exception& error) { report("Cleanup: ", error); }
     };
-    for (auto [mesh, hidden] : outfit->originals) {
-        cleanup([&] { if (game_.valid(mesh)) game_.hide(mesh, hidden); });
+    for (const auto& original : outfit->originals) {
+        cleanup([&] { if (game_.valid(original.first)) game_.hide(original.first, original.second); });
     }
     if (outfit->originalTick) {
         cleanup([&] {
             if (game_.valid(outfit->source)) game_.animation_tick(outfit->source, *outfit->originalTick);
         });
     }
-    for (const auto& [id, mesh] : outfit->meshes) {
-        cleanup([&] { if (game_.valid(mesh.object)) game_.visibility(mesh.object, false); });
-        cleanup([&] { if (game_.valid(mesh.object)) game_.destroy(outfit->player, mesh.object); });
+    for (const auto& entry : outfit->meshes) {
+        const auto mesh = entry.second.object;
+        cleanup([&] { if (game_.valid(mesh)) game_.visibility(mesh, false); });
+        cleanup([&] { if (game_.valid(mesh)) game_.destroy(outfit->player, mesh); });
     }
 }
 
@@ -112,6 +116,7 @@ void Session::select() {
     auto& outfit = *outfit_;
     auto& skin = *wardrobe_.current();
     const auto selection = wardrobe_.selection();
+    bool addedLeader = false;
     for (const auto* plan : wardrobe_.components()) {
         if (outfit.meshes.count(plan->id)) continue;
         const int palette = plan->palette.value_or(0);
@@ -121,6 +126,7 @@ void Session::select() {
         if (!mesh) throw std::runtime_error("Could not create " + plan->id);
         outfit.meshes.emplace(plan->id, Outfit::Mesh{mesh, palette});
         if (leader != outfit.leaders.end()) continue;
+        addedLeader = true;
         outfit.leaders.emplace(palette, mesh);
         const auto& bones = outfit.pose.palette_bones(static_cast<std::size_t>(palette ? palette - 1 : 0));
         game_.verify_palette(mesh, bones.size());
@@ -135,14 +141,17 @@ void Session::select() {
     const auto profiles = skin.descriptor.find("profiles");
     if (profiles != skin.descriptor.end() && profiles->is_array()) {
         std::unordered_set<std::string> active(selection.renderIds.begin(), selection.renderIds.end());
-        outfit.physics.configure(*profiles, active, outfit.pose.animated().size());
-        if (!outfit.physics.issues().empty()) {
-            const auto& issue = outfit.physics.issues().front();
-            throw std::runtime_error("Unsupported physics for " + issue.variant + ": " + issue.reason);
+        outfit.physics.configure(*profiles, active, outfit.pose.animated().size(), outfit.pose.bone_names());
+        for (const auto& issue : outfit.physics.issues()) {
+            game_.log("Skipped physics for " + skin.name + " (" + issue.variant + "): " + issue.reason);
         }
     }
     outfit.force = true;
-    update_pose(0);
+    if (addedLeader) {
+        const auto dt = std::max(0.0, frame_.seconds - outfit.last);
+        outfit.last = frame_.seconds;
+        update_pose(dt);
+    }
     for (const auto& [id, mesh] : outfit.meshes) {
         game_.visibility(mesh.object, selection.renderIds.count(id) != 0);
     }
@@ -172,7 +181,7 @@ void Session::update_pose(double dt) {
     if (skin.physicsEnabled && outfit.physics.active() && !outfit.physicsFailed) {
         try {
             const auto& simulated = outfit.physics.step(outfit.pose.animated(), game_.world_transform(outfit.source),
-                outfit.pose.center_index(), skin.descriptor.value("scale", 1.0), skin.inertia, dt);
+                skin.descriptor.value("scale", 1.0), skin.physicsAmplitude, dt);
             poses = &simulated.poses;
             written = &simulated.written;
         } catch (const std::exception& error) {
@@ -209,6 +218,8 @@ void Session::apply(const Change& change) {
 Change Session::action(const Action& input) {
     try {
         if (!scanned_) discover();
+        const bool physicsAction = input.command == Command::Physics || input.command == Command::PhysicsAmplitudeSet;
+        if (physicsAction && !physics_available()) return {};
         if (!outfit_ && !retry_ && wardrobe_.mode() != Mode::Original &&
             (input.command == Command::Apply || input.command == Command::Preview)) {
             const auto toggle = wardrobe_.mode() == Mode::Worn ? Command::Apply : Command::Preview;
@@ -233,24 +244,28 @@ Change Session::action(const Action& input) {
 void Session::tick() {
     try {
         frame_ = game_.player();
-        if (!frame_.player || !frame_.source || !frame_.inWorld) {
-            observed_ = 0;
+        if (!frame_.player || !frame_.source) {
+            observed_ = observedSource_ = 0;
             release();
             return;
         }
-        if (observed_ != frame_.player) {
+        if (observed_ != frame_.player || observedSource_ != frame_.source) {
             observed_ = frame_.player;
+            observedSource_ = frame_.source;
             observedSince_ = frame_.seconds;
             retry_ = true;
         }
         if (!scanned_) discover();
-        if (outfit_ && (outfit_->player != frame_.player || outfit_->source != frame_.source
-                        || std::any_of(outfit_->leaders.begin(), outfit_->leaders.end(),
-                            [&](const auto& leader) { return !game_.valid(leader.second); }))) release();
+        if (outfit_ && (outfit_->player != frame_.player || outfit_->source != frame_.source ||
+                        std::any_of(outfit_->meshes.begin(), outfit_->meshes.end(),
+                            [&](const auto& mesh) { return !game_.valid(mesh.second.object); }))) {
+            release();
+            observedSince_ = frame_.seconds;
+        }
         if (!outfit_) {
-            if (retry_) {
+            if (retry_ && frame_.inWorld && frame_.seconds - observedSince_ >= 1.5) {
                 if (!wardrobe_.automatic()) equip();
-                else if (frame_.seconds - observedSince_ >= 1.5) apply(wardrobe_.applyAutomatically());
+                else apply(wardrobe_.applyAutomatically());
             }
             return;
         }

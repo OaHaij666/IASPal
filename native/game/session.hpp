@@ -63,7 +63,8 @@ public:
     void abandon() noexcept;
     WardrobeModel model() const;
     Mode applied_mode() const noexcept { return outfit_ ? wardrobe_.mode() : Mode::Original; }
-    Handle controller() const noexcept { return frame_.inWorld ? frame_.controller : 0; }
+    Handle controller() const noexcept { return frame_.player ? frame_.controller : 0; }
+    bool physics_available() const noexcept;
 
 private:
     struct Outfit;
@@ -81,7 +82,7 @@ private:
     Wardrobe wardrobe_;
     std::unique_ptr<Outfit> outfit_;
     PlayerFrame frame_;
-    Handle observed_{};
+    Handle observed_{}, observedSource_{};
     double observedSince_{};
     bool scanned_{};
     bool retry_{true};

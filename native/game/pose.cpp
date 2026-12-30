@@ -19,6 +19,15 @@ constexpr double pi = 3.14159265358979323846;
 double length(Vec3 v) { return std::sqrt(v.squared()); }
 Vec3 perpendicular(Vec3 v, Vec3 n) { return v - n * v.dot(n); }
 
+std::string source_key(std::string name) {
+    // The Palworld mapping uses ASCII names. FName resolves these without
+    // regard to case while GetBoneName preserves the author's spelling.
+    for (char& c : name) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return name;
+}
+
 std::optional<Vec3> unit(Vec3 v) {
     const double d = length(v);
     if (d > 1.e-6) return v * (1 / d);
@@ -304,8 +313,8 @@ double FaceState::weight(std::string_view id) const {
 }
 
 Pose::Pose(const Json& descriptor, const std::vector<SourceBone>& reference) {
-    std::unordered_map<std::string, Transform> refs;
-    for (const auto& bone : reference) refs.emplace(bone.name, bone.reference);
+    std::unordered_map<std::string, const SourceBone*> refs;
+    for (const auto& bone : reference) refs.emplace(source_key(bone.name), &bone);
     const auto& definition = descriptor.at("bones");
     if (!definition.is_array() || definition.empty()) throw std::invalid_argument("Empty pose skeleton");
     const double morph_scale = 100 * descriptor.at("scale").get<double>();
@@ -328,8 +337,8 @@ Pose::Pose(const Json& descriptor, const std::vector<SourceBone>& reference) {
                 auto [entry, added] = source_indexes.emplace(src->first,source_names_.size());
                 bone.source = entry->second;
                 if (added) {
-                    source_names_.push_back(src->first);
-                    source_refs_.push_back(src->second);
+                    source_names_.push_back(src->second->name);
+                    source_refs_.push_back(src->second->reference);
                     need_position_.push_back(false);
                 }
             }
@@ -347,11 +356,8 @@ Pose::Pose(const Json& descriptor, const std::vector<SourceBone>& reference) {
             }
         }
         names[bone.name] = count;
+        bone_names_.push_back(bone.name);
         bones_.push_back(std::move(bone));
-    }
-    for (auto name : {"chest","hips","root"}) {
-        const auto it = names.find(name);
-        if (it != names.end()) { center_ = it->second; break; }
     }
     bind_limbs(names);
 

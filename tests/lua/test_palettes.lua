@@ -323,22 +323,19 @@ local function run(multi,bad,physics,swap,ride)
     end
     if physics then
         keys.F4()
-        assert(read().sim and read().physics and read().inertia==65,table.concat(logs))
-        for _,v in ipairs({40,100,65}) do
-            send('inertia');frame();assert(read().inertia==v and read().physics)
-        end
-        for _,v in ipairs({0,25,85,100,40}) do
-            send({'inertiaSet',v})
+        assert(read().sim and read().physics and read().physicsAmplitude==65,table.concat(logs))
+        for _,v in ipairs({0,25,85,100,300,40}) do
+            send({'physicsAmplitudeSet',v})
             frame()
-            assert(read().inertia==v and read().physics,table.concat(logs))
+            assert(read().physicsAmplitude==v and read().physics,table.concat(logs))
         end
         keys.F5();frame();assert(not read().physics)
-        keys.F5();frame();assert(read().physics and read().inertia==40)
+        keys.F5();frame();assert(read().physics and read().physicsAmplitude==40)
         keys.F9();frame();assert(not read().sim)
-        keys.F9();frame();assert(read().sim and read().inertia==40 and read().physics)
+        keys.F9();frame();assert(read().sim and read().physicsAmplitude==40 and read().physics)
         keys.F4();keys.F9()
         assert(not table.concat(logs):find('Physics disabled'),table.concat(logs))
-        print('PASS F4 inertia, F5 toggle, selection survives re-equip')
+        print('PASS F4 physics amplitude, F5 toggle, selection survives re-equip')
         return
     end
     keys.F11() -- first use of palette 1 with no change in the world clock

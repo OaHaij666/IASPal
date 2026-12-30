@@ -67,7 +67,7 @@ public:
     // Request these source names in this order for each animated frame.
     const std::vector<std::string>& source_names() const noexcept { return source_names_; }
     const std::vector<bool>& source_needs_positions() const noexcept { return need_position_; }
-    std::size_t center_index() const noexcept { return center_; }
+    const std::vector<std::string>& bone_names() const noexcept { return bone_names_; }
     const std::vector<std::size_t>& palette_bones(std::size_t palette) const { return palettes_.at(palette); }
     void select(const std::set<std::string>& chosen);
     void animate(const std::vector<Transform>& source, double dt, bool grounded, bool compensate, FaceState& face);
@@ -108,12 +108,11 @@ private:
     void bind_face(FaceState& face);
     std::vector<Bone> bones_;
     std::array<Chain, 4> chains_{};
-    std::vector<std::string> source_names_;
+    std::vector<std::string> source_names_, bone_names_;
     std::vector<bool> need_position_;
     std::vector<Transform> source_refs_, source_frames_;
     std::vector<Quat> source_delta_;
     std::vector<std::vector<std::size_t>> palettes_;
-    std::size_t center_ = 0;
     std::vector<std::size_t> before_ik_, after_ik_, twists_, movers_;
     std::vector<unsigned char> simulated_;
     ias::Poses animated_, composed_;

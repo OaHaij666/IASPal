@@ -78,7 +78,7 @@ private:
     void render();
     void button(std::string_view text, WidgetRect rect, std::optional<Input> input,
                 WidgetColor background, WidgetColor color, int size = 16);
-    void inertia_slider(WidgetRect rect);
+    void physics_amplitude_slider(WidgetRect rect);
     void face_slider(WidgetRect rect, const FaceRow& row);
     void option_row(WidgetRect rect, const WardrobeRow& row,
                     Action previous, Action current, Action next);

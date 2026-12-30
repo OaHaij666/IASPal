@@ -64,22 +64,25 @@ end
 
 -- A compact slider made from clickable track cells. Each cell is a real UMG
 -- hit target, so it works with the same input path on UE4SS builds that do not
--- expose Slider.OnValueChanged to Lua. Values are 0..100 in five-point steps.
-local function inertiaSlider(s,model,x,y,w,h)
-    local n=21
-    label(s,'惯性 '..(model.sim and (model.inertia..'%') or '—'),x,y-26,w,24,14,model.sim and teal or dim,0)
+-- expose Slider.OnValueChanged to Lua. Values are 0..300 in ten-point steps.
+local function physicsAmplitudeSlider(s,model,x,y,w,h)
+    local steps,increment=30,10
+    local stepWidth=(w-8)/steps
+    local selected=math.floor(model.physicsAmplitude/increment+.5)
+    label(s,'物理幅度 '..model.physicsAmplitude..'%',x,y-26,w,24,14,teal,0)
     fill(s,x,y+math.floor(h/2)-2,w,4,control)
-    for i=0,n-1 do
-        local value=i*5
-        local cx=x+math.floor(i*(w-8)/(n-1))
-        local active=model.sim and math.abs(model.inertia-value)<=2
-        local bg=fill(s,cx,y+math.floor(h/2)-7,8,14,active and teal or dim)
+    for i=0,steps do
+        local center=x+4+i*stepWidth
+        local left=i==0 and x or center-stepWidth/2
+        local right=i==steps and x+w or center+stepWidth/2
+        local color=i==selected and teal or dim
+        local bg=fill(s,center-1,y+math.floor(h/2)-7,2,14,color)
         local hit=make(s,'CheckBox')
         hit:SetContent(make(s,'Image'))
         hit:SetRenderOpacity(.001)
         hit:SetVisibility(0)
-        place(s,hit,math.max(x,cx-5),y,w>100 and math.floor((w-8)/(n-1))+10 or 14,h)
-        s.buttons[#s.buttons+1]={hit=hit,bg=bg,action={'inertiaSet',value},color=active and teal or dim}
+        place(s,hit,left,y,right-left,h)
+        s.buttons[#s.buttons+1]={hit=hit,bg=bg,action={'physicsAmplitudeSet',i*increment},color=color}
     end
 end
 
@@ -160,9 +163,9 @@ local function render(s)
     button(s,'动作补偿 '..(model.ik and '开' or '关'),25,base+24,145,45,'ik',control,model.ik and teal or dim,14)
     button(s,'骨骼物理 '..(not model.sim and '—' or model.physics and '开' or '关'),177,base+24,145,45,model.sim and 'physics',control,model.physics and teal or dim,14)
     if model.sim then
-        inertiaSlider(s,model,329,base+30,147,38)
+        physicsAmplitudeSlider(s,model,329,base+30,147,38)
     else
-        button(s,'惯性 —',329,base+24,147,45,nil,control,dim,14)
+        button(s,'物理幅度 —',329,base+24,147,45,nil,control,dim,14)
     end
     button(s,s.face and '重置表情' or '重置差分',483,base+24,140,45,
            s.face and {'faceReset'} or 'reset',control,white,14)

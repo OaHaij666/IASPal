@@ -145,14 +145,19 @@ void run()
     expect(wardrobe.selection().chosenIds == std::set<std::string>{"alternativeBody"}, "wrong semantic selection");
     expect(wardrobe.selection().renderIds == std::set<std::string>{"physicalBody"}, "wrong shared mesh selection");
     expect(wardrobe.model().face.size() == 1, "face rows must follow semantic variant rather than render mesh");
-    wardrobe.dispatch({Command::InertiaSet, 0, 1, 135, {}});
-    expect(wardrobe.model().inertia == 100, "inertia slider clamp");
+    wardrobe.dispatch({Command::PhysicsAmplitudeSet, 0, 1, -10, {}});
+    expect(wardrobe.model().physicsAmplitude == 0, "physics amplitude minimum clamp");
+    const auto amplitudeChange = wardrobe.dispatch({Command::PhysicsAmplitudeSet, 0, 1, 135, {}});
+    expect(amplitudeChange.pose, "physics amplitude update must force a pose refresh");
+    expect(wardrobe.model().physicsAmplitude == 135, "physics amplitude value below maximum should be preserved");
+    wardrobe.dispatch({Command::PhysicsAmplitudeSet, 0, 1, 350, {}});
+    expect(wardrobe.model().physicsAmplitude == 300, "physics amplitude slider clamp");
     wardrobe.dispatch({Command::Physics, 0, 1, {}, {}});
     expect(!wardrobe.model().physics, "physics toggle");
     expect(wardrobe.dispatch({Command::NextSkin, 0, 1, {}, {}}).recreate, "switch must destroy previous skin meshes");
-    expect(wardrobe.model().physics && wardrobe.model().inertia == 65, "do not leak per-skin settings");
+    expect(wardrobe.model().physics && wardrobe.model().physicsAmplitude == 65, "do not leak per-skin settings");
     expect(wardrobe.dispatch({Command::PreviousSkin, 0, 1, {}, {}}).firstPage, "switch resets UI page");
-    expect(wardrobe.model().inertia == 100 && !wardrobe.model().physics &&
+    expect(wardrobe.model().physicsAmplitude == 300 && !wardrobe.model().physics &&
         wardrobe.model().groups[0].value == "C", "retain selections when switching");
     expect(wardrobe.discover(mods.root).size() == 1 && wardrobe.model().groups[0].value == "C", "discovery reset selection");
     wardrobe.dispatch({Command::ResetOptions, 0, 1, {}, {}});

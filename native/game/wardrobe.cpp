@@ -413,7 +413,7 @@ WardrobeModel Wardrobe::model() const
         result.groups.push_back({group.label, idx ? group.options[*idx].label : "自定义"});
     }
     result.face = skin->face.rows();
-    result.inertia = static_cast<int>(std::lround(skin->inertia * 100));
+    result.physicsAmplitude = static_cast<int>(std::lround(skin->physicsAmplitude * 100));
     if (mode_ != Mode::Original) {
         const auto visible = selection();
         result.sim = skin->hasGlobalPhysics || std::any_of(visible.renderIds.begin(), visible.renderIds.end(),
@@ -495,16 +495,10 @@ Change Wardrobe::dispatch(const Action& action)
             change.pose = change.resetMotion = true;
         }
         break;
-    case Command::InertiaPreset:
+    case Command::PhysicsAmplitudeSet:
         if (model().sim) {
-            static constexpr std::array<double, 3> presets{.65, .4, 1};
-            skin->inertiaPreset = (skin->inertiaPreset + 1) % presets.size();
-            skin->inertia = presets[skin->inertiaPreset];
-        }
-        break;
-    case Command::InertiaSet:
-        if (model().sim) {
-            skin->inertia = std::clamp(hasValue(action) ? *action.value : 65.0, 0.0, 100.0) / 100;
+            skin->physicsAmplitude = std::clamp(hasValue(action) ? *action.value : 65.0, 0.0, 300.0) / 100;
+            change.pose = mode_ != Mode::Original;
         }
         break;
     case Command::FaceSet:
