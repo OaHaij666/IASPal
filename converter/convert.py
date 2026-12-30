@@ -14,7 +14,7 @@ import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from resources import ASSETS, RUNTIME, DOCS
+from resources import ASSETS, RUNTIME, DOCS, physics_files
 from ias_read import archive, descriptor_tables, check, same_resource
 import cooked, mesh, pak, planner
 import expressions
@@ -491,6 +491,8 @@ def build(args,work,prepared=None):
             check(local.is_file(),'缺少内置求解器，请检查安装或通过 --solver 指定 IAS 2.2.1 源码包')
             code=local.read_text(encoding='utf-8')
         (scripts/'ias_solver.lua').write_text(code,encoding='utf-8',newline='\n')
+        for file in physics_files():
+            shutil.copyfile(file,scripts/file.name)
     for name in ('main.lua','ias_window.lua'):
         shutil.copyfile(RUNTIME/name,scripts/name)
     package=install/f'Pal/Content/Paks/~mods/IASPal_{directory}.pak'

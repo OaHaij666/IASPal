@@ -88,7 +88,10 @@ def pack_windows(staging):
 
 def verify_runtime():
     runtime = DIST / WINDOWS / '_internal' / 'runtime'
-    for name in ('main.lua', 'ias_window.lua', 'ias_solver.lua'):
+    module = ROOT / 'runtime' / 'ias_physics.dll'
+    if not module.is_file():
+        raise FileNotFoundError('Build and install ias_physics.dll before release (docs/BUILD.md)')
+    for name in ('main.lua', 'ias_window.lua', 'ias_solver.lua', module.name, 'LICENSE-Lua.txt'):
         if (runtime / name).read_bytes() != (ROOT / 'runtime' / name).read_bytes():
             raise ValueError(f'outdated manager file {name}')
 

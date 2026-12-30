@@ -9,7 +9,7 @@ local f=assert(io.open('runtime/main.lua','rb'))
 local code=f:read('*a')
 f:close()
 
-local function run(multi,bad,physics,swap)
+local function run(multi,bad,physics,swap,ride)
     local data={directory='IAS01',bones={},units={},profiles={},chosen={a='a',b='b'}}
     local poses,srcIndex,ids={},{},{}
     local function bone(name,parent,x,z,source)
@@ -77,7 +77,7 @@ local function run(multi,bad,physics,swap)
         srcIndex.None=1
     end
     local now,keys,objects,logs,callback=1,{},{},{}
-    local source={IsValid=yes,GetFullName=function() return 'source' end,
+    local source={IsValid=yes,GetFullName=function() return 'source' end,GetAddress=function() return 2 end,
         GetNumBones=function() return #data.bones end,
         GetBoneIndex=function(_,name) return srcIndex[name] or -1 end,
         GetParentBone=function() return {ToString=function() return 'None' end} end,
@@ -91,7 +91,7 @@ local function run(multi,bad,physics,swap)
         local obj={count=0,validated=0,writes={},reads={},
             IsValid=function(self) return not self.destroyed end,
             GetAddress=function() return i+2 end, SetCollisionEnabled=noop,
-            K2_AttachToComponent=yes,K2_DestroyComponent=function(self) self.destroyed=true end,
+            K2_SetRelativeLocation=noop,K2_AttachToComponent=yes,K2_DestroyComponent=function(self) self.destroyed=true end,
             SetVisibility=function(self,v) self.visible=v end,
             SetSkinnedAssetAndUpdate=function(self,mesh) self.mesh=mesh end,
             SetLeaderPoseComponent=function(self,leader) self.leader=leader end}
@@ -123,7 +123,7 @@ local function run(multi,bad,physics,swap)
         objects[i]=obj
         return obj
     end
-    local pc={IsValid=yes,Pawn=pawn}
+    local pc={IsValid=yes,Pawn=pawn,GetAddress=function() return 8 end}
     local registry,other
     if swap then
         registry='Mods/IASPal_IAS01/Scripts/avatar.lua|Mods/IASPal_IAS02/Scripts/avatar.lua'
@@ -139,14 +139,15 @@ local function run(multi,bad,physics,swap)
     end
     local system={MakeSoftObjectPath=pass,Conv_SoftObjPathToSoftObjRef=pass,
         LoadAsset_Blocking=loadAsset,GetTimeSeconds=function() return now end}
+    local shared={}
     local env=setmetatable({
         FName=function(s) return s end, StaticFindObject=function() return system end,
         Key=setmetatable({},{__index=function(_,k) return k end}),
         RegisterKeyBind=function(k,fn) keys[k]=fn end,
         ExecuteInGameThread=function(fn) fn() end,LoopAsync=noop,
         LoopInGameThreadAfterFrames=function(_,fn) callback=fn end,
-        ModRef={GetSharedVariable=function(_,k) if k=='IASPalSkinPaths' then return registry end end,
-            SetSharedVariable=noop},
+        ModRef={GetSharedVariable=function(_,k) if k=='IASPalSkinPaths' then return registry end return shared[k] end,
+            SetSharedVariable=function(_,k,v) shared[k]=v end},
         dofile=function(path)
             if path:find('IAS01/',1,true) then return data end
             assert(path:find('IAS02/',1,true))
@@ -161,8 +162,44 @@ local function run(multi,bad,physics,swap)
             error(name)
         end,
     },{__index=_G})
+    local observe,component,mount
+    local scans,parts=0,{}
+    local function addPart(id,name,hidden,mesh)
+        local part={bHiddenInGame=hidden,asset=mesh,writes=0,
+            IsValid=function(self) return not self.destroyed end,
+            GetAddress=function() return id end,GetFullName=function() return 'Player.'..name end,
+            GetSkeletalMeshAsset=function(self) return self.asset end,
+            SetHiddenInGame=function(self,v,children)
+                assert(not self.destroyed and children==false)
+                self.bHiddenInGame,self.writes=v,self.writes+1
+            end}
+        parts[#parts+1]={get=function() return part end}
+        return part
+    end
+    local accessory,hair,weapon
+    if ride then
+        local function world() return '/Game/Pal/Maps/MainWorld_5.Player' end
+        pawn.GetFullName=world
+        source.VisibilityBasedAnimTickOption=2
+        source.bHiddenInGame=false
+        source.GetSkeletalMeshAsset=function() return source end
+        source.SetHiddenInGame=function(self,v) self.bHiddenInGame=v end
+        parts[1]={get=function() return source end}
+        accessory=addPart(21,'HairAttachAccessory',false)
+        hair=addPart(22,'HairMesh',true)
+        weapon=addPart(23,'Weapon',false,source)
+        pawn.K2_GetComponentsByClass=function() scans=scans+1 return parts end
+        mount={IsValid=yes,GetAddress=function() return 7 end,
+            IsA=function(_,class) return class=='/Script/Pal.PalCharacter' end}
+        component={IsValid=yes,IsRiding=function(self) return self.riding end}
+        system.IsValid=yes
+        pawn.GetComponentByClass=function() return component end
+        pc.Pawn=mount
+        pc.GetDefaultPlayerCharacter=function() return pawn end
+        env.LoopAsync=function(_,fn) observe=function() assert(not fn(),'observer retired') end end
+    end
     setfenv(assert(loadstring(code,'@Z:/Mods/IASPal/Scripts/main.lua')),env)()
-    keys.F9()
+    if ride then observe() observe() else keys.F9() end
     local a,b=objects[1],objects[2]
     local size=multi and #data.palettes[2] or data.render_count
     assert(a and not a.destroyed and a.visible and b.visible,table.concat(logs))
@@ -179,6 +216,89 @@ local function run(multi,bad,physics,swap)
     end
     frame()
     assert(a.count==size,'unchanged bones should not be rewritten')
+    if ride then
+        -- Already on a mount when the manager starts. Never bind to the Pal.
+        assert(source.bHiddenInGame)
+        assert(accessory.bHiddenInGame and hair.bHiddenInGame and not weapon.bHiddenInGame)
+        assert(shared.IASPalComponents:find('|21=0',1,true) and shared.IASPalComponents:find('|22=1',1,true))
+        keys.F4()
+        assert(read().worn)
+        pc.Pawn=nil
+        frame()
+        pc.Pawn=pawn
+        frame()
+        assert(not a.destroyed)
+        -- The final character make info can arrive on the same component
+        -- several frames after the placeholder. No possession change.
+        source.bHiddenInGame,source.VisibilityBasedAnimTickOption=false,3
+        accessory.asset,accessory.bHiddenInGame=source,false
+        frame()
+        assert(source.bHiddenInGame and source.VisibilityBasedAnimTickOption==0)
+        assert(accessory.bHiddenInGame and accessory.writes==2 and not weapon.bHiddenInGame)
+        -- A passenger can keep the same Pawn while mounting or dismounting.
+        component.riding=true
+        frame() frame()
+        assert(not a.destroyed and source.bHiddenInGame)
+        component.riding=false
+        frame()
+        assert(not a.destroyed and source.bHiddenInGame)
+        -- Some game versions expose neither controller accessor. The local
+        -- player survives the unpossessed frame and native visibility reset.
+        pc.GetDefaultPlayerCharacter=nil
+        pc.Pawn=nil
+        frame()
+        pc.Pawn=mount
+        a.visible,source.bHiddenInGame=false,false
+        frame()
+        accessory.destroyed=true
+        local replacement=addPart(24,'OtherSlot',false,
+            {IsValid=yes,GetFullName=function() return '/Game/Pal/Model/Character/Player/HeadEquip/Hat' end})
+        local before=scans
+        for _=1,120 do frame() end
+        assert(scans>before and scans-before<=9,'must not enumerate meshes every frame')
+        assert(replacement.bHiddenInGame and replacement.writes==1)
+        assert(not shared.IASPalComponents:find('|21=',1,true) and shared.IASPalComponents:find('|24=0',1,true))
+        assert(a.visible and not a.destroyed and source.bHiddenInGame and #objects==2)
+        keys.F7()
+        assert(a.destroyed and objects[3].visible and read().index==2,table.concat(logs))
+        keys.F9()
+        assert(not source.bHiddenInGame and source.VisibilityBasedAnimTickOption==2)
+        assert(not replacement.bHiddenInGame and hair.bHiddenInGame and weapon.writes==0)
+        assert(not shared.IASPalComponents)
+        pc.Pawn=pawn
+        frame() observe() observe()
+        assert(not read().worn and #objects==3,'manual removal was undone')
+        pc.Pawn=mount
+        pc.GetRiderCharacter=function() return pawn end
+        keys.F9()
+        assert(read().worn and objects[4].visible)
+        -- A genuinely different human must get the same selection, once.
+        local nextPlayer=setmetatable({GetAddress=function() return 9 end},{__index=pawn})
+        pc.Pawn=nextPlayer
+        frame()
+        assert(objects[4].destroyed and not source.bHiddenInGame)
+        observe() observe() observe() frame()
+        assert(read().worn and read().index==2 and #objects==5,table.concat(logs))
+        -- A prolonged loss of possession is a real detach. F8 must keep
+        -- preview semantics on rebind and allow explicit removal afterwards.
+        keys.F8()
+        assert(read().preview and not source.bHiddenInGame,table.concat(logs))
+        before=scans
+        for _=1,30 do frame() end
+        assert(not replacement.bHiddenInGame and not source.bHiddenInGame and scans==before)
+        pc.Pawn=nil
+        for _=1,90 do frame() end
+        assert(objects[6].destroyed)
+        pc.Pawn=nextPlayer
+        observe() observe()
+        assert(read().preview and not source.bHiddenInGame and #objects==7)
+        keys.F8()
+        observe() observe()
+        assert(objects[7].destroyed and #objects==7)
+        assert(not table.concat(logs):find('Stopped:'),table.concat(logs))
+        print('PASS rider retention, late player meshes, visibility repair, controller gaps, respawn, F8/F9 intent')
+        return
+    end
     if swap then
         local base='/Game/a/base.base'
         local parent=applied[0].parent.path
@@ -260,5 +380,53 @@ run(false,false)
 run(true,false)
 run(true,true)
 run(false,false,nil,true)
+run(false,false,nil,true,true)
 if arg[1] then run(false,false,dofile(arg[1])) end
 print('PASS: legacy, helper bones, 245 bone rig, lazy leaders, shared writes, local readback, invalid index cleanup')
+
+-- Check inherited transforms and quaternion sign/tolerance in the pose cache.
+do
+    local chunk=code:sub(1,assert(code:find('local function pose%('))-1)
+    local factory=assert(loadstring(chunk..[[
+return function()
+    local function bone(id,parent)
+        return {key=id,parent=parent,p=v(id,0,0),final=one,transform=identity(),
+            sentP=zeroVector(),sentR={},localP=zeroVector(),localR={}}
+    end
+    local root=bone(1)
+    local child=bone(2,root)
+    local tip=bone(3,child)
+    return commit,{frames=1,forcePose=true,links={root,child,tip}},root,child,tip
+end]]))
+    local commit,s,root,child,tip=setfenv(factory,setmetatable({require=function() return {} end},{__index=_G}))()()
+    local writes={}
+    s.target={SetBoneTransformByName=function(_,id,tr)
+        writes[id]={tr.Translation.X,tr.Scale3D.Y}
+    end}
+    local function step()
+        writes={}
+        commit(s)
+        s.frames=s.frames+1
+    end
+    step()
+    assert(writes[1] and writes[2] and writes[3])
+    step()
+    assert(not next(writes))
+    root.p.X=11
+    step()
+    assert(writes[1] and writes[2] and not writes[3])
+    assert(child.sentP.X==2 and tip.sentP.X==3)
+    -- A slightly non-unit quaternion must not hide a small real turn.
+    tip.final={X=0,Y=0,Z=.0003,W=1.0000001}
+    step()
+    assert(writes[3] and not writes[2])
+    tip.final={X=0,Y=0,Z=-.0003,W=-1.0000001}
+    step()
+    assert(not next(writes),'q and -q describe the same orientation')
+    tip.final.Z=-.00032
+    step()
+    assert(not next(writes),'sub-tolerance change')
+    tip.final.Z=-.00035
+    step()
+    assert(writes[3],'compare against committed orientation')
+end

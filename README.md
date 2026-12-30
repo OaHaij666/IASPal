@@ -2,7 +2,7 @@
 
 把《绝地潜兵 2》（Helldivers 2）的人物模组带进《幻兽帕鲁》。IASPal 将 IAS 角色包和普通护甲替换模组转换成可安装的皮肤。进入单机世界后，按 **F4** 就能换角色、切换服装和配饰，或调整头发与衣物的摆动。
 
-**[下载 Windows x64 版](https://github.com/OaHaij666/IASPal/releases/download/v0.2.0-beta/IASPal-windows-x64.zip) · [下载 Linux x64 版](https://github.com/OaHaij666/IASPal/releases/download/v0.2.0-beta/IASPal-linux-x64.tar.gz) · [全部版本与更新包](https://github.com/OaHaij666/IASPal/releases)**
+**[下载 Windows x64 版](https://github.com/OaHaij666/IASPal/releases/download/v0.2.1-beta/IASPal-windows-x64.zip) · [下载 Linux x64 版](https://github.com/OaHaij666/IASPal/releases/download/v0.2.1-beta/IASPal-linux-x64.tar.gz) · [全部版本与发布说明](https://github.com/OaHaij666/IASPal/releases)**
 
 ## 第一次使用
 
@@ -19,7 +19,7 @@
 
 - **切换皮肤和差分。** 同时安装多套皮肤后，用角色名两侧的箭头切换。每套皮肤会在本次游戏中分别记住服装、配饰等选择。
 - **使用自定义骨架。** IAS 角色保留自己的骨架比例。动作补偿会调整手脚落点，减少握持工具或武器时的错位。
-- **调节附加骨骼物理。** 带物理配置的 IAS 角色可以调节平移惯性。默认值为 65%，跑跳时觉得摆动过大，可以试试 40%。
+- **调节附加骨骼物理。** 带物理配置的 IAS 角色可以调节平移惯性。兼容的普通骨骼链使用 C++ 模块，复杂衣物与动态碰撞继续使用 IAS 的 Lua 求解器。默认值为 65%，跑跳时觉得摆动过大，可以试试 40%。
 - **切换普通护甲和体型。** 一个模组替换多套护甲时，可在「护甲与体型」里切换整套外观和配套头盔。普通护甲使用 HD2 原版骨架，无附加骨骼物理。
 
 | 快捷键 | 功能 |

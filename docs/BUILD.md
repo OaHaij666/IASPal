@@ -18,9 +18,23 @@ python converter/convert.py --help
 | assets/templates/templates.zip | 准备 Blender、UE 5.1.1 和 Pillow，执行 `bash tools/ue/build.sh "$(mktemp -d)"`。可设置 BLENDER 和 EDITOR_CMD。该命令会重写模板 |
 | assets/ui/WBP_IASPal.uasset 和 WBP_IASPal.uexp | 在空的 Pal UE 工程执行 tools/ue/window.py，烘焙 /Game/IASPalUI，将成对产物放入该目录 |
 | assets/data/hd2_stock_rigs.json.zlib 和同名元数据 | 按[转换原理](ALGORITHM.md)用对应采集包和 AQ 快照重建。采集前由 tools/stock-rigs/make_targets.py 生成 targets.json |
+| runtime/ias_physics.dll | 由 native/ 构建的 C++17 Win64 模块。Windows 版游戏和 Proton 使用同一模块 |
 | runtime/ias_solver.lua | 随源码提供的 IAS 2.2.1 求解器。需要重新生成时可指定对应的 SDK 源码归档，converter/physics_source.py 校验两个模块的摘要 |
 
-使用仓库内的预编译模板、界面、骨架索引和物理脚本即可打包两端程序。修改 UE 资产或采集索引时再按上表重建。
+先构建并安装原生物理模块，再用仓库中的预编译模板、界面、骨架索引和物理脚本打包两端程序。修改 UE 资产或采集索引时再按上表重建。
+
+## 构建 C++ 物理模块
+
+需要 CMake 3.20+、C++17 和 Windows x64 工具链。首次配置会获取并校验 Lua 5.4.7，也可传入 `-DFETCHCONTENT_SOURCE_DIR_IG_LUA=<解压后的源码目录>`。模块使用与 UE4SS 构建 30afe5ff 匹配的 Lua ABI。原生 Windows 环境下从 IASPal 根目录执行以下命令。
+
+```sh
+cmake -S native -B local/physics-win -DCMAKE_BUILD_TYPE=Release
+cmake --build local/physics-win --config Release
+ctest --test-dir local/physics-win -C Release --output-on-failure
+cmake --install local/physics-win --config Release --component physics --prefix .
+```
+
+Linux 交叉编译时在配置命令中传入 Windows x64 CMake 工具链，用 Proton 运行生成的 `ig_lua_runner.exe tests/lua/test_native.lua <DLL路径>`。可追加可信的本地 `avatar.lua` 文件以逐帧比较普通骨骼链。Linux 原生构建的 .so 仅用于本机回归。
 
 ## 回归和打包
 
@@ -33,7 +47,7 @@ python build/release.py
 (cd dist && sha256sum -c SHA256SUMS.txt)
 ```
 
-两个打包脚本均可在命令末尾附加一个 IAS 2.2.1 SDK 源码 ZIP 路径，替换默认的仓库求解器。发布时会校验全部 Lua 与 runtime/ 一致。Windows 跨平台构建脚本使用独立的 Wine 前缀，会下载并校验 Python 安装组件和依赖。原生 Windows 构建见 build/windows.spec 顶部说明。仅运行源码时可使用 `--solver` 指定物理归档。
+建议从两端发行包分别导出同一套带物理的皮肤，对照安装包中的 ias_physics.dll 和 Lua。两个打包脚本均可在命令末尾附加一个 IAS 2.2.1 SDK 源码 ZIP 路径，替换默认的仓库求解器。发布时会校验全部 Lua 与 runtime/ 一致。Windows 跨平台构建脚本使用独立的 Wine 前缀，会下载并校验 Python 安装组件和依赖。原生 Windows 构建见 build/windows.spec 顶部说明。仅运行源码时可使用 `--solver` 指定物理归档。
 
 测试脚本默认运行转换器与采集器的 Python 用例，以及 Lua 衣橱和骨架测试。默认验证仓库求解器的惯性、动态碰撞、衣物曲线、多部件和表情时序。也可显式传入打包后的求解器路径。实际游戏画面、动作接缝和连续换肤仍需单独验证。
 

@@ -9,10 +9,24 @@ RUNTIME = ROOT / 'runtime'
 DOCS = ROOT / 'docs'
 
 
+def physics_files():
+    """The game is a Windows x64 process on both native Windows and Proton."""
+    dll = RUNTIME / 'ias_physics.dll'
+    if not dll.is_file():
+        return ()
+    data = dll.read_bytes()
+    pe = int.from_bytes(data[60:64], 'little')
+    if not (data.startswith(b'MZ') and data[pe:pe+6] == b'PE\0\0\x64\x86'
+            and b'luaopen_ias_physics\0' in data):
+        raise ValueError(f'Expected a Windows x64 IASPal physics module: {dll}')
+    return dll, RUNTIME / 'LICENSE-Lua.txt'
+
+
 def bundle_data():
     files = [DOCS / 'INSTALL.txt', RUNTIME / 'main.lua', RUNTIME / 'ias_window.lua',
              ASSETS / 'ui' / 'WBP_IASPal.uasset', ASSETS / 'ui' / 'WBP_IASPal.uexp',
              TEMPLATES, ASSETS / 'icons' / 'iaspal.png',
              ASSETS / 'data' / 'hd2_stock_rigs.json.zlib',
              ASSETS / 'data' / 'hd2_stock_rigs.meta.json']
+    files.extend(physics_files())
     return [(str(f), str(f.parent.relative_to(ROOT))) for f in files]
