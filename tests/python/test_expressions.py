@@ -13,8 +13,8 @@ import numpy as np
 import convert
 import expressions as ex
 from ias_read import archive, descriptor_tables, literal, uid
-from test_archives import patch, lua
-from test_end_to_end import synthetic_skin, BODY, COLOR
+from test_archives import patch, lua, lua_literal
+from test_end_to_end import stub_runtime, synthetic_skin, BODY, COLOR
 from test_lod import put
 from test_materials import descriptor
 
@@ -77,7 +77,7 @@ def native_fixture(root,capacity=6,*,fault=None):
         put(private,140,123)
     if fault=='control':
         put(private,156,12345)
-    owner=lua('-- HD2-Addon: '+entry+'\nlocal model = '+convert.literal(model))
+    owner=lua('-- HD2-Addon: '+entry+'\nlocal model = '+lua_literal(model))
     rows=[('lua',ex.resource_hash(entry),owner),('unit',BODY,data,gpu),
           ('material',alias,private,struct.pack('<I',179)),('material',91,original)]
     for (k,key),res in resources.items():
@@ -97,8 +97,8 @@ class ExpressionTests(unittest.TestCase):
                 source=native_fixture(root,capacity)
                 out=root/'out.zip'
                 log=io.StringIO()
-                with redirect_stdout(log):
-                    status=convert.main([str(source),'--json','--game-runtime','lua','-o',str(out)])
+                with stub_runtime(root), redirect_stdout(log):
+                    status=convert.main([str(source),'--json','-o',str(out)])
                 self.assertEqual(status,0,log.getvalue())
                 report=json.loads(log.getvalue())
                 self.assertEqual(report['geometry']['morph_helpers'],2)
@@ -106,7 +106,7 @@ class ExpressionTests(unittest.TestCase):
                 self.assertEqual(report['geometry']['max_morph_error_mm'],0)
                 self.assertEqual(len(report['expressions']['channels']),capacity)
                 with zipfile.ZipFile(out) as z:
-                    data=literal(z.read(next(p for p in z.namelist() if p.endswith('/avatar.lua'))).decode()[6:])
+                    data=json.loads(z.read(next(p for p in z.namelist() if p.endswith('/avatar.json'))))
                 for b in [b for b in data['bones'] if b.get('helper')]:
                     self.assertEqual(b['p'],data['bones'][b['parent']-1]['p'])
                     shifts=b['expressions'][uid(BODY)]

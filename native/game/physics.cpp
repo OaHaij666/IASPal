@@ -1,35 +1,26 @@
 #include "physics.hpp"
-#include "anchor_kernels.hpp"
-#include "bar_kernels.hpp"
-#include "broadphase_kernels.hpp"
-#include "chain_kernels.hpp"
-#include "clock_kernels.hpp"
-#include "component_kernels.hpp"
-#include "contact_clock_host.hpp"
-#include "contact_kernels.hpp"
-#include "direct_host.hpp"
-#include "garment_kernels.hpp"
-#include "host_kernels.hpp"
-#include "interpolation_kernels.hpp"
-#include "link_kernels.hpp"
-#include "sampling_kernels.hpp"
-#include "strip_frame_kernels.hpp"
-#include "strip_kernels.hpp"
-#include "tail_kernels.hpp"
-#include "../lua_points.h"
+#include "point_definition.hpp"
+#include "generated/secondary_solver.hpp"
+#include "secondary_builtins.hpp"
+#include "secondary_chain.hpp"
+#include "secondary_constraints.hpp"
+#include "secondary_contact.hpp"
+#include "secondary_direct.hpp"
+#include "secondary_extra.hpp"
+#include "secondary_frame.hpp"
+#include "secondary_local_strip.hpp"
+#include "secondary_ordinary_host.hpp"
+#include "secondary_pose.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <functional>
 #include <limits>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
-#include <functional>
-
-extern "C" {
-#include <lauxlib.h>
-#include <lua.h>
-#include <lualib.h>
-}
+#include <string_view>
 
 namespace ias::game {
 namespace {
@@ -82,249 +73,177 @@ Quat scaleRotation(Quat animated, Quat solved, double amplitude) {
     return normalized(Quat{axis.x * scale, axis.y * scale, axis.z * scale, std::cos(halfAngle)} * animated);
 }
 
-constexpr std::string_view referenceChunks[] = {
-#include "ias_solver_chunks.inc"
-};
+using secondary::Context;
+using secondary::Row;
+using secondary::Value;
 
-class Stack {
-  public:
-    explicit Stack(lua_State *lua) : lua_(lua), top_(lua_gettop(lua)) {}
-    ~Stack() { lua_settop(lua_, top_); }
-  private:
-    lua_State *lua_;
-    int top_;
-};
-
-void pushJson(lua_State *lua, const Json &value, unsigned depth = 0) {
-    require(depth < 48 && lua_checkstack(lua, 4), "physics descriptor nesting too deep");
+Value readDescriptor(Context &context, const Json &value, unsigned depth = 0) {
+    require(depth < 48, "physics descriptor nesting too deep");
     if (value.is_array()) {
-        lua_createtable(lua, static_cast<int>(value.size()), 0);
-        int i = 1;
-        for (const auto &child : value) {
-            pushJson(lua, child, depth + 1);
-            lua_rawseti(lua, -2, i++);
-        }
-    } else if (value.is_object()) {
-        lua_createtable(lua, 0, static_cast<int>(value.size()));
-        for (const auto &[key, child] : value.items()) {
-            lua_pushlstring(lua, key.data(), key.size());
-            pushJson(lua, child, depth + 1);
-            lua_rawset(lua, -3);
-        }
-    } else if (value.is_boolean()) {
-        lua_pushboolean(lua, value.get<bool>());
-    } else if (value.is_number_integer() && !value.is_number_unsigned()) {
-        lua_pushinteger(lua, value.get<lua_Integer>());
-    } else if (value.is_number()) {
-        lua_pushnumber(lua, value.get<double>());
-    } else if (value.is_string()) {
-        const auto &str = value.get_ref<const std::string &>();
-        lua_pushlstring(lua, str.data(), str.size());
-    } else {
-        lua_pushnil(lua);
+        Row items;
+        for (const auto &child : array(value))
+            items.append(readDescriptor(context, child, depth + 1));
+        return context.table(items);
     }
-}
-
-void checkLua(lua_State *lua, int status) {
-    if (status == LUA_OK)
-        return;
-    const auto *message = lua_tostring(lua, -1);
-    throw std::runtime_error(message ? message : "IAS 2.2.1 solver error");
-}
-
-void pushPose(lua_State *lua, const Pose &pose) {
-    int i = 1;
-    for (auto x : {pose.p.x, pose.p.y, pose.p.z, pose.q.x, pose.q.y, pose.q.z, pose.q.w}) {
-        lua_pushnumber(lua, x);
-        lua_rawseti(lua, -2, i++);
+    if (value.is_object()) {
+        const auto result = context.table();
+        for (const auto &[key, child] : value.items())
+            context.set(result, context.text(key), readDescriptor(context, child, depth + 1));
+        return result;
     }
+    if (value.is_boolean())
+        return value.get<bool>();
+    if (value.is_number())
+        return value.get<double>();
+    if (value.is_string())
+        return context.text(value.get_ref<const std::string &>());
+    return {};
 }
 
-bool fieldFlag(lua_State *lua, int table, const char *name) {
-    lua_getfield(lua, table, name);
-    const bool result = lua_toboolean(lua, -1);
-    lua_pop(lua, 1);
-    return result;
+void storePose(Context &context, Value row, const Pose &pose) {
+    context.writeNumericPrefix(row, std::array{pose.p.x, pose.p.y, pose.p.z,
+                                               pose.q.x, pose.q.y, pose.q.z, pose.q.w});
 }
 
-bool fieldNonEmpty(lua_State *lua, int table, const char *name) {
-    lua_getfield(lua, table, name);
-    const bool result = lua_istable(lua, -1) && lua_rawlen(lua, -1) != 0;
-    lua_pop(lua, 1);
-    return result;
+Vec readPosition(Context &context, Value row) {
+    if (const auto *v = context.inlinePrefix(row, 3))
+        return {v[0].number(), v[1].number(), v[2].number()};
+    return {context.get(row, 1).number(), context.get(row, 2).number(), context.get(row, 3).number()};
 }
 
-unsigned fieldInteger(lua_State *lua, int table, const char *name) {
-    lua_getfield(lua, table, name);
-    const auto result = static_cast<unsigned>(lua_tointeger(lua, -1));
-    lua_pop(lua, 1);
-    return result;
+Quat readRotation(Context &context, Value row) {
+    if (const auto *v = context.inlinePrefix(row, 4))
+        return {v[0].number(), v[1].number(), v[2].number(), v[3].number()};
+    return {context.get(row, 1).number(), context.get(row, 2).number(),
+            context.get(row, 3).number(), context.get(row, 4).number()};
+}
+
+Pose compose(const Pose &parent, const Pose &local) {
+    const auto [i, j, k, w] = parent.q;
+    const auto [x, y, z] = local.p;
+    const auto [a, b, c] = Vec{i, j, k}.cross(local.p) * 2;
+    return {{parent.p.x + x + w * a + j * c - k * b,
+             parent.p.y + y + w * b + k * a - i * c,
+             parent.p.z + z + w * c + i * b - j * a},
+            parent.q * local.q};
 }
 
 } // namespace
 
-struct PhysicsState::Reference {
-    std::unique_ptr<lua_State, decltype(&lua_close)> state{luaL_newstate(), lua_close};
-    lua_State *lua = state.get();
-    int bind = LUA_NOREF;
-    std::map<std::string, int> sharedKeys;
+struct PhysicsState::SecondaryMotion {
+    Context context;
+    Value solver;
+    std::map<std::string, unsigned> sharedKeys;
+    std::vector<Value> roots;
     unsigned linked = 0;
 
-    Reference() {
-        if (!lua)
-            throw std::bad_alloc();
-        // Load only the trusted bundled module. Descriptors enter as tables.
-        luaL_requiref(lua, "_G", luaopen_base, 1);
-        lua_pop(lua, 1);
-        luaL_requiref(lua, LUA_MATHLIBNAME, luaopen_math, 1);
-        lua_pop(lua, 1);
-        luaL_requiref(lua, LUA_TABLIBNAME, luaopen_table, 1);
-        lua_pop(lua, 1);
-        luaL_requiref(lua, LUA_STRLIBNAME, luaopen_string, 1);
-        lua_pop(lua, 1);
-        installAnchorKernels(lua);
-        installBarKernels(lua);
-        installBroadphaseKernels(lua);
-        installChainKernels(lua);
-        installClockKernels(lua);
-        installComponentKernels(lua);
-        installContactClockHost(lua);
-        installContactKernels(lua);
-        installDirectHost(lua);
-        installGarmentKernels(lua);
-        installHostKernels(lua);
-        installInterpolationKernels(lua);
-        installLinkKernels(lua);
-        installSamplingKernels(lua);
-        installStripFrameKernels(lua);
-        installStripKernels(lua);
-        installTailKernels(lua);
-        lua_pushnil(lua);
-        lua_setglobal(lua, "dofile");
-        lua_pushnil(lua);
-        lua_setglobal(lua, "loadfile");
-        lua_pushnil(lua);
-        lua_setglobal(lua, "load");
-        auto chunk = referenceChunks;
-        checkLua(lua, lua_load(lua, [](lua_State *, void *context, std::size_t *size) -> const char * {
-            auto &next = *static_cast<const std::string_view **>(context);
-            if (next == std::end(referenceChunks)) {
-                *size = 0;
-                return nullptr;
-            }
-            *size = next->size();
-            return (next++)->data();
-        }, &chunk, "@ias_solver.lua", "t"));
-        checkLua(lua, lua_pcall(lua, 0, 1, 0));
-        lua_getfield(lua, -1, "bindProfile");
-        bind = luaL_ref(lua, LUA_REGISTRYINDEX);
-        lua_pop(lua, 1);
+    SecondaryMotion() {
+        secondary::installBuiltins(context);
+        secondary::installChainKernels(context);
+        secondary::installConstraintKernels(context);
+        secondary::installContactKernels(context);
+        secondary::installDirectHosts(context);
+        secondary::installFrameKernels(context);
+        secondary::installGarmentKernels(context);
+        secondary::installTailKernels(context);
+        secondary::installComponentKernels(context);
+        secondary::installLocalStrip(context);
+        secondary::installOrdinaryHost(context);
+        secondary::installPoseKernels(context);
+        solver = secondary::loadSolver(context);
     }
 
-    int scope() const {
+    Value scope() {
         const bool paired = std::any_of(sharedKeys.begin(), sharedKeys.end(),
                                         [](const auto &key) { return key.second > 1; });
         if (linked < 2 && !paired)
-            return 0;
-        lua_createtable(lua, 0, static_cast<int>(sharedKeys.size()) + 2);
-        for (const auto &[key, count] : sharedKeys) {
-            lua_pushboolean(lua, count > 1);
-            lua_setfield(lua, -2, key.c_str());
-        }
-        lua_pushboolean(lua, paired);
-        lua_setfield(lua, -2, "paired");
-        lua_pushboolean(lua, linked > 1);
-        lua_setfield(lua, -2, "components");
-        return lua_gettop(lua);
+            return {};
+        const auto result = context.table();
+        for (const auto &[key, count] : sharedKeys)
+            context.set(result, context.text(key), count > 1);
+        context.set(result, "paired", paired);
+        context.set(result, "components", linked > 1);
+        return result;
     }
 };
 
 struct PhysicsState::Profile {
-    lua_State *lua = nullptr;
-    int state = LUA_NOREF;
+    struct BoneWrite {
+        Id node, parent;
+        bool parentWritten;
+    };
+
     Json definition;
     std::string variant;
     std::unique_ptr<Solver> points;
-    HostFrame *nativeFrame = nullptr;
+    Value state, root, stepRoot, leaves, positions, rotations;
+    std::vector<Value> inputRows;
+    std::vector<BoneWrite> bones;
     std::vector<std::string> shareKeys;
     std::vector<std::size_t> ids;
     std::vector<Id> reads, writes;
     Poses output;
-    unsigned resets = 0;
-    bool linked = false, shareable = false, restart = true;
-    int luaDefinition = LUA_NOREF;
+    bool linked = false, shareable = false, restart = true, previous = false;
 
-    ~Profile() {
-        if (lua)
-            luaL_unref(lua, LUA_REGISTRYINDEX, state);
-        if (lua && luaDefinition != LUA_NOREF)
-            luaL_unref(lua, LUA_REGISTRYINDEX, luaDefinition);
-    }
-
-    void bind(const Reference &reference, const Json &def, const Json &parents,
+    void bind(SecondaryMotion &motion, const Json &def, const Json &parents,
               const std::vector<std::string> &boneNames) {
-        lua = reference.lua;
-        Stack stack(lua);
-        lua_rawgeti(lua, LUA_REGISTRYINDEX, reference.bind);
-        pushJson(lua, def);
-        lua_pushvalue(lua, -1);
-        luaDefinition = luaL_ref(lua, LUA_REGISTRYINDEX);
-        lua_createtable(lua, 0, static_cast<int>(reads.size()));
+        auto &context = motion.context;
+        const auto descriptor = readDescriptor(context, def);
+        const auto input = context.table();
+        const auto names = context.table();
+        inputRows.resize(ids.size());
         for (auto id : reads) {
-            lua_createtable(lua, 7, 0);
-            pushPose(lua, {});
-            lua_rawseti(lua, -2, id);
+            inputRows[id] = context.table({0, 0, 0, 0, 0, 0, 1});
+            context.set(input, id, inputRows[id]);
+            if (!boneNames.empty())
+                context.set(names, context.text(boneNames[ids[id]]), id);
         }
-        lua_createtable(lua, 0, static_cast<int>(reads.size()));
-        for (auto id : reads) {
-            if (boneNames.empty())
-                break;
-            lua_pushinteger(lua, id);
-            lua_setfield(lua, -2, boneNames[ids[id]].c_str());
-        }
-        const auto &name = variant.empty() ? std::string("avatar") : variant;
-        lua_pushlstring(lua, name.data(), name.size());
-        pushJson(lua, parents);
-        pushJson(lua, def.value("resourceVersion", Json()));
-        checkLua(lua, lua_pcall(lua, 6, 1, 0));
 
-        const auto ref = lua_gettop(lua);
-        nativeFrame = hostFrame(lua, ref);
-        lua_getfield(lua, ref, "root");
-        const auto root = lua_gettop(lua);
-        lua_rawgeti(lua, LUA_REGISTRYINDEX, luaDefinition);
-        const auto validated = lua_gettop(lua);
-        linked = fieldFlag(lua, validated, "links");
-        shareable = fieldFlag(lua, validated, "shareable");
-        if (!linked && !fieldFlag(lua, validated, "shareable") && !fieldFlag(lua, validated, "dynamic") &&
-            !fieldFlag(lua, validated, "contactSolver") && !fieldNonEmpty(lua, validated, "tailRecovery") &&
-            !fieldFlag(lua, root, "garment") && !fieldFlag(lua, root, "views")) {
+        const auto bindProfile = context.get(motion.solver, "bindProfile");
+        const auto &name = variant.empty() ? std::string("avatar") : variant;
+        state = context.invoke(bindProfile, {descriptor, input, names, context.text(name),
+                                              readDescriptor(context, parents),
+                                              readDescriptor(context, def.value("resourceVersion", Json()))})[0];
+        require(state.isTable(), "invalid IAS physics state");
+        root = context.get(state, "root");
+        stepRoot = context.get(root, "step");
+        leaves = context.get(state, "leaves");
+        const auto unit = context.get(state, "u");
+        positions = context.get(unit, "positions");
+        rotations = context.get(unit, "rotations");
+        linked = context.get(descriptor, "links").truth();
+        shareable = context.get(descriptor, "shareable").truth();
+        const auto tails = context.get(descriptor, "tailRecovery");
+        if (!linked && !shareable && !context.get(descriptor, "dynamic").truth() &&
+            !context.get(descriptor, "contactSolver").truth() && (!tails.isTable() || !context.length(tails)) &&
+            !context.get(root, "garment").truth() && !context.get(root, "views").truth()) {
             try {
-                points = bindLuaPointSolver(lua, validated);
-            } catch (const std::exception &) {
-                // Valid IAS profiles outside the point solver keep the
-                // reference program and all of its dependencies.
+                points = bindPointDefinition(def, parents);
+            } catch (const std::invalid_argument &) {
+                // The independent solver accepts a narrower descriptor subset.
+            } catch (const Json::exception &) {
+                // The full native solver already validated the descriptor.
             }
         }
-        if (!points && !linked && shareable) {
-            // Read the validated definition before releasing both temporary
-            // stack values. Share keys determine the per-frame Lua scope.
-            lua_getfield(lua, validated, "chains");
-            const auto len = lua_rawlen(lua, -1);
-            for (std::size_t i = 1; i <= len; ++i) {
-                lua_rawgeti(lua, -1, i);
-                lua_getfield(lua, -1, "shareKey");
-                if (const auto *key = lua_tostring(lua, -1))
-                    shareKeys.emplace_back(key);
-                lua_pop(lua, 2);
+
+        if (!linked && shareable) {
+            const auto chains = context.get(descriptor, "chains");
+            for (std::size_t i = 1; i <= context.length(chains); ++i) {
+                const auto key = context.get(context.get(chains, i), "shareKey");
+                if (key.isString())
+                    shareKeys.emplace_back(key.string());
             }
-            lua_pop(lua, 1);
         }
-        lua_pop(lua, 2);
-        state = luaL_ref(lua, LUA_REGISTRYINDEX);
+        std::vector<bool> seen(ids.size());
+        for (const auto &row : def.at("localBones")) {
+            const auto id = index(row[0], ids.size() - 1);
+            const auto parent = index(row[1], ids.size() - 1);
+            bones.push_back({id, parent, seen[parent]});
+            seen[id] = true;
+        }
     }
 
-    Result step(const Poses &samples, double dt, bool reset, int scope) {
+    Result step(SecondaryMotion &motion, const Poses &samples, double dt, bool reset, Value scope) {
         if (points) {
             for (auto id : points->read)
                 points->input[id] = samples[ids[id]];
@@ -333,74 +252,52 @@ struct PhysicsState::Profile {
                 if (std::all_of(writes.begin(), writes.end(), [&](Id id) { return finite(points->output[id]); }))
                     return result;
             } catch (const std::exception &) {
-                // Continue with a reset in the reference solver this frame.
+                // Retry this profile in the full native solver.
             }
             points.reset();
             restart = true;
         }
 
-        Stack stack(lua);
-        lua_rawgeti(lua, LUA_REGISTRYINDEX, state);
-        const auto current = lua_gettop(lua);
-        lua_getfield(lua, current, "u");
-        lua_getfield(lua, -1, "input");
-        for (auto id : reads) {
-            // The bind allocates every input row, and IAS samples those rows
-            // into its own history buffers. Refresh the values in place.
-            lua_rawgeti(lua, -1, id);
-            pushPose(lua, samples[ids[id]]);
-            lua_pop(lua, 1);
+        auto &context = motion.context;
+        for (auto id : reads)
+            storePose(context, inputRows[id], samples[ids[id]]);
+        const auto leafCount = context.length(leaves);
+        for (std::size_t i = 1; i <= leafCount; ++i) {
+            const auto leaf = context.get(leaves, i);
+            if (reset || restart || !previous)
+                context.set(leaf, "previous", {});
+            context.set(leaf, "ticks", 0);
+            context.set(leaf, "didReset", false);
         }
-        lua_pop(lua, 2);
-        if (reset || restart) {
-            lua_pushnil(lua);
-            lua_setfield(lua, current, "previous");
+        context.invoke(stepRoot, {root, dt, shareable || linked ? scope : Value{}});
+        Result result{};
+        for (std::size_t i = 1; i <= leafCount; ++i) {
+            const auto leaf = context.get(leaves, i);
+            result.ticks = std::max(result.ticks, static_cast<int>(context.get(leaf, "ticks").number()));
+            result.reset = result.reset || context.get(leaf, "didReset").truth();
         }
-        if (nativeFrame)
-            nativeFrame->setInput(samples, ids);
-        lua_getfield(lua, current, "step");
-        lua_pushvalue(lua, current);
-        lua_pushnumber(lua, dt);
-        if (scope && (shareable || linked))
-            lua_pushvalue(lua, scope);
-        else
-            lua_pushnil(lua);
-        checkLua(lua, lua_pcall(lua, 3, 0, 0));
-
-        if (nativeFrame) {
-            for (auto id : writes)
-                require(finite(nativeFrame->written[id]), "non-finite IAS pose output");
-            const Result result{nativeFrame->ticks, resets != nativeFrame->resets};
-            resets = nativeFrame->resets;
-            return result;
-        }
-
-        const auto resetCount = fieldInteger(lua, current, "resets");
-        const Result result{static_cast<int>(fieldInteger(lua, current, "ticks")), resets != resetCount};
-        resets = resetCount;
-        lua_getfield(lua, current, "written");
-        for (auto id : writes) {
-            lua_rawgeti(lua, -1, id);
-            require(lua_istable(lua, -1), "missing IAS pose output");
-            std::array<double, 7> row;
-            int i = 1;
-            for (auto &x : row) {
-                lua_rawgeti(lua, -1, i++);
-                int numeric = 0;
-                x = lua_tonumberx(lua, -1, &numeric);
-                lua_pop(lua, 1);
-                require(numeric && std::isfinite(x), "non-finite IAS pose output");
+        previous = true;
+        for (const auto &bone : bones) {
+            const auto &parentInput = samples[ids[bone.parent]];
+            const auto &parent = bone.parentWritten ? output[bone.parent] : parentInput;
+            const auto position = context.get(positions, bone.node);
+            Pose local;
+            if (position.truth()) {
+                local = {readPosition(context, position),
+                         readRotation(context, context.get(rotations, bone.node))};
+            } else {
+                const auto &animated = samples[ids[bone.node]];
+                const auto inverse = parentInput.q.inverse();
+                local = {inverse.rotate(animated.p - parentInput.p), inverse * animated.q};
             }
-            output[id] = {{row[0], row[1], row[2]}, {row[3], row[4], row[5], row[6]}};
-            lua_pop(lua, 1);
+            output[bone.node] = compose(parent, local);
+            require(finite(output[bone.node]), "non-finite IAS pose output");
         }
         return result;
     }
 
     const Pose &pose(Id id) const {
-        if (points)
-            return points->output[id];
-        return nativeFrame ? nativeFrame->written[id] : output[id];
+        return points ? points->output[id] : output[id];
     }
 };
 
@@ -495,9 +392,9 @@ void PhysicsState::configure(const Json &definitions, const std::unordered_set<s
             profile->variant = variant;
             profile->definition = definition;
             profile->output.resize(count + 1);
-            if (!reference_)
-                reference_ = std::make_unique<Reference>();
-            profile->bind(*reference_, def, definition.value("parents", Json()), boneNames);
+            if (!motion_)
+                motion_ = std::make_unique<SecondaryMotion>();
+            profile->bind(*motion_, def, definition.value("parents", Json()), boneNames);
             next.push_back(std::move(profile));
         } catch (const std::exception &e) {
             issues.push_back({variant, e.what()});
@@ -509,19 +406,23 @@ void PhysicsState::configure(const Json &definitions, const std::unordered_set<s
     profiles_ = std::move(next);
     issues_ = std::move(issues);
     sampleIndices_.clear();
-    if (reference_) {
-        reference_->sharedKeys.clear();
-        reference_->linked = 0;
+    if (motion_) {
+        motion_->roots = {motion_->solver};
+        motion_->sharedKeys.clear();
+        motion_->linked = 0;
     }
     for (const auto &p : profiles_) {
         for (auto id : p->reads)
             sampleIndices_.push_back(p->ids[id]);
+        motion_->roots.push_back(p->state);
         if (!p->points) {
-            reference_->linked += p->linked;
+            motion_->linked += p->linked;
             for (const auto &key : p->shareKeys)
-                ++reference_->sharedKeys[key];
+                ++motion_->sharedKeys[key];
         }
     }
+    if (motion_)
+        motion_->context.collect(motion_->roots);
     std::sort(sampleIndices_.begin(), sampleIndices_.end());
     sampleIndices_.erase(std::unique(sampleIndices_.begin(), sampleIndices_.end()), sampleIndices_.end());
     samples_.resize(boneCount);
@@ -564,11 +465,9 @@ const PhysicsFrame &PhysicsState::step(const Poses &animated, const Pose &compon
         samples_[id] = {{-point.x / factor, point.y / factor, point.z / factor},
                         {turn.x, -turn.y, -turn.z, turn.w}};
     }
-    require(reference_ != nullptr, "physics reference solver is unavailable");
-    Stack stack(reference_->lua);
-    const auto scope = reference_ ? reference_->scope() : 0;
+    const auto scope = motion_->scope();
     for (auto &profile : profiles_) {
-        const auto result = profile->step(samples_, dt, restart, scope);
+        const auto result = profile->step(*motion_, samples_, dt, restart, scope);
         profile->restart = false;
         frame_.ticks += result.ticks;
         frame_.resets += result.reset;
@@ -589,6 +488,8 @@ const PhysicsFrame &PhysicsState::step(const Poses &animated, const Pose &compon
             frame_.written[global] = true;
         }
     }
+    if (motion_->context.collectionDue())
+        motion_->context.collect(motion_->roots);
     return frame_;
 }
 

@@ -16,8 +16,8 @@ import zipfile
 
 import convert
 import resources
-from ias_read import literal, uid
-from test_archives import lua, patch
+from ias_read import uid
+from test_archives import lua, lua_literal, patch
 from test_lod import fixture, put
 from test_materials import descriptor
 
@@ -89,7 +89,7 @@ def synthetic_skin(root, color=(42, 160, 230, 255), *, rig_kind="pose164"):
                  routes={TORSO:[uid(BODY), 'body'], ACCESSORY:[uid(CAP), 'body']},
                  authorGrips={}, GAIT_RIG={})
     folder = root / 'source'
-    patch(folder, ('lua', 7, lua('local model = '+convert.literal(model))),
+    patch(folder, ('lua', 7, lua('local model = '+lua_literal(model))),
           ('bones', BONES, labels), *(part(fid, transforms) for fid in (BODY, CAP, HIDDEN)))
     bundle = root / '人物.zip'
     with zipfile.ZipFile(bundle, 'w') as z:
@@ -107,12 +107,25 @@ def synthetic_skin(root, color=(42, 160, 230, 255), *, rig_kind="pose164"):
     return bundle, extra
 
 
+PE_HEADER = b'MZ' + bytes(58) + struct.pack('<I', 64) + b'PE\0\0\x64\x86'
+CPP_MODULE = PE_HEADER + b'start_mod\0uninstall_mod\0iaspal_runtime_abi\0'
+
+
+def stub_runtime(root):
+    """Allow export tests to run without loading a game DLL."""
+    runtime = root/'runtime'
+    runtime.mkdir()
+    (runtime/'IASPalNative.dll').write_bytes(CPP_MODULE)
+    return mock.object(resources, 'RUNTIME', runtime)
+
+
 class ConversionTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.source, self.extra = synthetic_skin(self.root)
+        self.enterContext(stub_runtime(self.root))
 
     def cli(self, *args, include_materials=True):
         argv = [str(self.source), '--json', *map(str, args)]
@@ -159,18 +172,26 @@ class ConversionTests(unittest.TestCase):
 
     def exported(self, name, *args):
         dest = self.root / name
-        result = self.cli('--game-runtime', 'lua', '-o', dest, *args)
+        result = self.cli('-o', dest, *args)
         folder = result['asset_folder']
         base = 'Pal/Binaries/Win64/ue4ss/Mods/'
         mod = base+'IASPal_'+folder+'/'
         with zipfile.ZipFile(dest) as z:
             self.assertIsNone(z.testzip())
-            self.assertIn(base+'IASPal/Scripts/main.lua', z.namelist())
-            self.assertNotIn(base+'IASPal/Scripts/ias_solver.lua', z.namelist())
+            self.assertFalse(any(name.endswith('.lua') for name in z.namelist()))
+            self.assertEqual(z.read(base+'IASPal/dlls/main.dll'), CPP_MODULE)
+            self.assertIn(base+'IASPal/enabled.txt', z.namelist())
+            self.assertNotIn(mod+'enabled.txt', z.namelist())
+            license_name = resources.RUNTIME_LICENSE
+            self.assertEqual(z.read(base+'IASPal/'+license_name), (convert.RUNTIME/license_name).read_bytes())
             self.assertIn('Pal/Content/Paks/~mods/IASPalUI.pak', z.namelist())
             archive = z.read('Pal/Content/Paks/~mods/IASPal_'+folder+'.pak')
             report = json.loads(z.read(mod+'IASPal-report.json'))
-            avatar = literal(z.read(mod+'Scripts/avatar.lua').decode().removeprefix('return '))
+            avatar = json.loads(z.read(mod+'avatar.json'))
+            self.assertEqual(avatar['schema'], 1)
+            self.assertEqual(avatar['skin']['name'], '合成服装')
+            self.assertEqual(avatar['profiles'], [])
+        self.assertEqual(report['game_runtime'], 'native')
         self.assertEqual(report, {k:v for k,v in result.items() if k!='output'})
         self.assertEqual(report['pak_sha256'], sha256(archive).hexdigest())
         magic, version, start, size, digest = struct.unpack_from('<IIQQ20s', archive, -44)
@@ -185,48 +206,23 @@ class ConversionTests(unittest.TestCase):
                 self.assertIn((folder+'/'+channel+'.uasset').encode(), index)
         return report, avatar
 
-    def test_native_export_uses_json_and_preserves_cooked_assets(self):
-        legacy, old = self.exported('legacy.zip')
-        # A PE-format fixture tests the exporter without loading a DLL.
-        runtime = self.root/'runtime'
-        runtime.mkdir()
-        dll = runtime/'IASPalNative.dll'
-        stub = b'MZ' + bytes(58) + struct.pack('<I',64) + b'PE\0\0\x64\x86'
-        dll.write_bytes(stub + b'start_mod\0uninstall_mod\0')
-        output = self.root/'native.zip'
-        with mock.multiple(resources, ROOT=self.root, RUNTIME=runtime,
-                           DOCS=self.root/'docs', ASSETS=self.root/'assets',
+    def test_runtime_bundle_rejects_old_module(self):
+        dll = resources.RUNTIME/'IASPalNative.dll'
+        with mock.multiple(resources, ROOT=self.root, DOCS=self.root/'docs',
+                           ASSETS=self.root/'assets',
                            TEMPLATES=self.root/'assets/templates/templates.zip'):
-            self.assertEqual(resources.native_runtime(), dll)
-            self.assertIn((str(dll), 'runtime'), resources.bundle_data())
-            result = self.cli('-o', output)
-            dll.write_bytes(stub + b'start_mod\0')
-            with self.assertRaisesRegex(ValueError, 'Windows x64 UE4SS'):
-                resources.native_runtime()
-        directory = result['asset_folder']
-        mods = 'Pal/Binaries/Win64/ue4ss/Mods/'
-        skin = f'{mods}IASPal_{directory}/'
-        self.assertEqual(result['game_runtime'], 'native')
-        self.assertEqual(legacy['asset_folder'], directory)
-        self.assertEqual(legacy['pak_sha256'], result['pak_sha256'])
-        with zipfile.ZipFile(output) as archive, zipfile.ZipFile(self.root/'legacy.zip') as previous:
-            self.assertIsNone(archive.testzip())
-            self.assertFalse(any(name.endswith('.lua') for name in archive.namelist()))
-            self.assertEqual(archive.read(mods+'IASPal/dlls/main.dll'), stub + b'start_mod\0uninstall_mod\0')
-            self.assertIn(mods+'IASPal/enabled.txt', archive.namelist())
-            for name in ('LICENSE-nlohmann-json.txt', 'LICENSE-Lua.txt'):
-                self.assertEqual(archive.read(mods+'IASPal/'+name), (convert.RUNTIME/name).read_bytes())
-            self.assertNotIn(skin+'enabled.txt', archive.namelist())
-            for name in archive.namelist():
-                if name.endswith('.pak'):
-                    self.assertEqual(archive.read(name), previous.read(name))
-            avatar = json.loads(archive.read(skin+'avatar.json'))
-            self.assertEqual(avatar.pop('schema'), 1)
-            self.assertEqual(avatar['skin']['name'], '合成服装')
-            # Lua syntax represents empty arrays and maps identically.
-            for key in ('bones', 'chosen', 'options', 'units', 'geometry'):
-                self.assertEqual(avatar[key], old[key], key)
-            self.assertEqual(avatar['profiles'], [])
+            data = resources.bundle_data()
+            self.assertIn((str(dll), 'runtime'), data)
+            self.assertFalse(any(name.endswith('.lua') for name, _ in data))
+        dll.write_bytes(PE_HEADER+b'start_mod\0uninstall_mod\0')
+        with self.assertRaisesRegex(ValueError, 'IASPalNative.dll 版本过旧'):
+            resources.native_runtime()
+        dll.write_bytes(CPP_MODULE+b'$LuaVersion: Lua 5.4.7\0')
+        with self.assertRaisesRegex(ValueError, 'IASPalNative.dll 包含旧版 Lua 求解器'):
+            resources.native_runtime()
+        dll.write_bytes(PE_HEADER+b'start_mod\0')
+        with self.assertRaisesRegex(ValueError, 'Windows x64 UE4SS'):
+            resources.native_runtime()
 
     def test_unavailable_native_export_retains_previous_file(self):
         dest = self.root/'converted.zip'
@@ -234,7 +230,7 @@ class ConversionTests(unittest.TestCase):
         log = io.StringIO()
         with mock.object(resources, 'RUNTIME', self.root), redirect_stdout(log):
             code = convert.main([str(self.source), '--json', '--materials', str(self.extra),
-                                 '--game-runtime', 'native', '--force', '-o', str(dest)])
+                                 '--force', '-o', str(dest)])
         self.assertEqual(code, 1)
         self.assertIn('缺少 IASPalNative.dll', json.loads(log.getvalue())['error'])
         self.assertEqual(dest.read_bytes(), b'previous')

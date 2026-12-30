@@ -1,5 +1,5 @@
 // IAS 2.2.1 point-chain solver. Preserve the order of operations in
-// runtime/ias_solver.lua, particularly when translating large world origins.
+// the IAS 2.2.1 reference implementation, particularly when translating large world origins.
 #include "solver.h"
 #include <algorithm>
 #include <cmath>

@@ -7,20 +7,10 @@ from pathlib import Path
 
 if sys.platform != "linux" or platform.machine() != "x86_64":
     raise SystemExit("Build with Linux x86-64 Python.")
-if len(sys.argv) > 2:
-    raise SystemExit("Expected at most one IAS solver archive after --")
 src = Path(SPECPATH).parent / "converter"
 sys.path.insert(0, str(src))
 from resources import bundle_data
 datas = bundle_data()
-if len(sys.argv) == 2:
-    from convert import solver
-    adapted = Path(workpath) / "ias_solver.lua"
-    adapted.write_text(solver(Path(sys.argv[1])), encoding="utf-8", newline="\n")
-    datas.append((str(adapted), "runtime"))
-else:
-    datas.append((str(src.parent / "runtime/ias_solver.lua"), "runtime"))
-
 license_file = Path(sysconfig.get_path("stdlib")) / "LICENSE.txt"
 if license_file.exists():
     datas.append((str(license_file), "licenses/Python"))

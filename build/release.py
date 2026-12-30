@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import sys
 import tarfile
 import tempfile
 import zipfile
@@ -27,8 +28,9 @@ def members(platform):
     required = (['IASPal','IASPal-cli'] if platform==LINUX else
                 ['IASPal.exe','IASPal-cli.exe','_internal/assets/data/hd2_stock_rigs.json.zlib',
                  '_internal/assets/data/hd2_stock_rigs.meta.json',
-                 '_internal/runtime/ias_solver.lua',
-                 '_internal/runtime/main.lua','_internal/assets/templates/templates.zip','_internal/python312.dll'])
+                 '_internal/runtime/IASPalNative.dll',
+                 '_internal/runtime/LICENSE-nlohmann-json.txt',
+                 '_internal/assets/templates/templates.zip','_internal/python312.dll'])
     for name in required:
         if not (root/name).is_file():
             raise FileNotFoundError(root/name)
@@ -90,25 +92,26 @@ def pack_windows(staging):
 def verify_runtime():
     from PyInstaller.archive.readers import CArchiveReader
 
+    sys.path.insert(0, str(ROOT / 'converter'))
+    from resources import RUNTIME_LICENSE, native_runtime
+
+    dll = native_runtime()
     linux = CArchiveReader(str(DIST / LINUX / 'IASPal'))
     windows = DIST / WINDOWS / '_internal'
-    files = ['main.lua', 'ias_window.lua', 'ias_solver.lua', 'LICENSE-Lua.txt']
-    native = 'IASPalNative.dll'
-    physics = 'ias_physics.dll'
-    if not (ROOT / 'runtime' / native).is_file():
-        raise FileNotFoundError('Build and install IASPalNative.dll before packaging the release (docs/BUILD.md)')
-    files.extend((native, 'LICENSE-nlohmann-json.txt'))
-    if (ROOT / 'runtime' / physics).is_file():
-        files.append(physics)
-    elif f'runtime/{physics}' in linux.toc or (windows / 'runtime' / physics).exists():
-        raise ValueError(f'Found a bundled {physics} without the matching build output')
-    for name in files:
-        path = f'runtime/{name}'
+    files = {dll.name, RUNTIME_LICENSE}
+    expected_paths = {f'runtime/{name}' for name in files}
+    linux_paths = {path.replace('\\', '/') for path in linux.toc
+                   if path.replace('\\', '/').startswith('runtime/')}
+    windows_paths = {path.relative_to(windows).as_posix()
+                     for path in (windows / 'runtime').rglob('*') if path.is_file()}
+    if linux_paths != expected_paths or windows_paths != expected_paths:
+        raise ValueError('The manager bundles must contain exactly the C++ runtime and its license')
+    for path in sorted(expected_paths):
         expected = (ROOT / path).read_bytes()
-        if path not in linux.toc or linux.extract(path) != expected:
-            raise ValueError(f'outdated Linux manager file {name}')
-        if not (windows / path).is_file() or (windows / path).read_bytes() != expected:
-            raise ValueError(f'outdated Windows manager file {name}')
+        if linux.extract(path) != expected:
+            raise ValueError(f'outdated Linux manager file {path}')
+        if (windows / path).read_bytes() != expected:
+            raise ValueError(f'outdated Windows manager file {path}')
 
 
 def pack_skill(staging):

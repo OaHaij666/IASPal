@@ -42,9 +42,9 @@ class PhysicsState {
     bool active() const { return !profiles_.empty(); }
 
   private:
-    struct Reference;
+    struct SecondaryMotion;
     struct Profile;
-    std::unique_ptr<Reference> reference_;
+    std::unique_ptr<SecondaryMotion> motion_;
     std::vector<std::unique_ptr<Profile>> profiles_;
     std::vector<PhysicsIssue> issues_;
     Poses samples_;

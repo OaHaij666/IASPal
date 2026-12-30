@@ -1,7 +1,7 @@
--- luajit test_runtime.lua Scripts/ias_solver.lua [path/to/main.lua]
+-- Run through build/test.sh --lua-reference.
 -- Run the real Pal bridge on a tiny pendulum and a moving socket.
 local solver=dofile(assert(arg[1]))
-local f=assert(io.open(arg[2] or 'runtime/main.lua','rb'))
+local f=assert(io.open(arg[2] or 'tests/lua/reference/main.lua','rb'))
 local src=f:read('*a')
 f:close()
 local chunk=src:sub(1,assert(src:find('local function report%('))-1)

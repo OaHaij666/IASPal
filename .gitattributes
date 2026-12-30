@@ -8,3 +8,4 @@ build/IASPal-cli text eol=lf
 *.txt text eol=lf
 *.png binary
 *.ico binary
+tests/lua/reference/** linguist-vendored

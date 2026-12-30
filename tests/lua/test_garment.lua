@@ -1,6 +1,6 @@
 -- Drive the host boundary with the same bone indices and authored curves that
 -- the SDK emits. No game modules or skin scripts are loaded.
-local solver=dofile(arg[1] or 'runtime/ias_solver.lua')
+local solver=dofile(arg[1] or 'tests/lua/reference/ias_solver.lua')
 local function pose(x,z) return {x,0,z,0,0,0,1} end
 local function bone(id,parent,x,z,rule,name,passive)
     return {id,parent,{x,0,z},{0,0,0,1},rule,name,passive}

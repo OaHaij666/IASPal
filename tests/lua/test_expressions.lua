@@ -1,5 +1,5 @@
 -- Exercise the same bindings used by F4 and by the pose loop, with no UE.
-local f=assert(io.open('runtime/main.lua','rb'))
+local f=assert(io.open('tests/lua/reference/main.lua','rb'))
 local code=f:read('*a')
 f:close()
 local entry=assert(loadstring(code:sub(1,assert(code:find('local function uiModel%('))-1)..[[

@@ -169,3 +169,7 @@ extern "C" __declspec(dllexport) RC::CppUserModBase* start_mod() {
 extern "C" __declspec(dllexport) void uninstall_mod(RC::CppUserModBase* mod) {
     delete mod;
 }
+
+extern "C" __declspec(dllexport) unsigned iaspal_runtime_abi() {
+    return 2;
+}

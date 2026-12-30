@@ -4,8 +4,7 @@
 
 | 项目 | 来源及使用方式 | 使用与分发说明 |
 | --- | --- | --- |
-| IAS 物理解算 | converter/physics_source.py 从指定 IAS 2.2.1 SDK 源码包中提取并适配两个模块 | 经 IAS 作者授权移植。参考求解器随 C++ 运行时及 Lua 兼容包分发 |
-| Lua 5.4.7 | C++ 衣橱和兼容物理模块静态链接 Lua C API | 许可证见 runtime/LICENSE-Lua.txt，随 DLL 分发 |
+| IAS 物理解算 | IAS 2.2.1 的参考算法移植到 `native/game/` | 经 IAS 作者授权移植。原版测试参考见 `tests/lua/reference/` |
 | nlohmann/json 3.12.0 | C++ 衣橱用它读取角色描述 | MIT 许可见 runtime/LICENSE-nlohmann-json.txt，随 C++ 衣橱分发 |
 | HD2 普通骨架 | tools/stock-rigs/ 将本地采集结果构建为离线索引 | 核对采集数据、目标清单与索引的分发条件，元数据记录快照来源及缺项 |
 | UE 模板与界面 | tools/ue/ 的生成脚本和 UE 5.1.1 烘焙产物 | 区分生成脚本和预编译资产，核对随转换器和皮肤包分发的条件 |

@@ -12,7 +12,7 @@ import py7zr
 
 import convert
 from ias_read import archive
-from test_archives import patch, lua
+from test_archives import patch, lua, lua_literal
 from test_ordinary import make_armor
 from test_end_to_end import synthetic_skin
 import stock_rigs
@@ -158,7 +158,7 @@ class MixedPackage(unittest.TestCase):
                        domains={'body':[],'head':[]},name=code,ordinaryReplacement=True,
                        equipment=eq,shapes=shapes)
             desc=dict(schema=1,rig='legacy',model=model,profiles=profiles,routes=routes)
-            rows.append(('lua',len(rows),lua('local model='+convert.literal(desc))))
+            rows.append(('lua',len(rows),lua('local model='+lua_literal(desc))))
         patch(self.addon,*rows)
         got=self.cli(self.pack())
         self.assertEqual((got['rig'],got['physics_profiles']),('stock',0))

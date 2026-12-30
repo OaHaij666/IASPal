@@ -497,7 +497,7 @@ class Window:
         return SimpleNamespace(input=self.input, output=None, body=body, head=head,
             option=[k+'='+v for k, v, enabled in zip(self.groups, choices, self.enabled) if enabled],
             no_physics=not self.physics.get(), selected_only=self.selected_only.get(),
-            scale=scale, solver=None, profile=self.profile, materials=self.materials, face=self.face,
+            scale=scale, profile=self.profile, materials=self.materials, face=self.face,
             force=True, list=False,
             progress=lambda _: None)
 

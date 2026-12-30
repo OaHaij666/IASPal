@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 # Linux -> Windows x64. The game, Steam prefix and host Python stay untouched.
-# bash build/bundle_windows.sh [IAS-2.2.1.zip]
+# bash build/bundle_windows.sh
 set -euo pipefail
-if [[ $# -gt 1 || ( $# -eq 1 && ! -f "$1" ) ]]; then
-    echo "Usage: bash bundle_windows.sh [IAS-2.2.1.zip]" >&2
+if (( $# != 0 )); then
+    echo "Usage: bash build/bundle_windows.sh" >&2
     exit 2
 fi
-solver=
-if [[ $# == 1 ]]; then solver=$(realpath -- "$1"); fi
 src=$(cd "$(dirname -- "$0")" && pwd -P)
 host_python=$(command -v "${PYTHON:-python3}")
 if [[ $host_python != /* ]]; then host_python="$PWD/$host_python"; fi
@@ -52,11 +50,6 @@ cleanup() {
 trap cleanup EXIT
 wine wineboot -u
 ln -s "$src/.." "$WINEPREFIX/dosdevices/i:"
-args=()
-if [[ -n "$solver" ]]; then
-    cp -- "$solver" "$WINEPREFIX/drive_c/ias-source.zip"
-    args=('C:\ias-source.zip')
-fi
 for part in core exe lib tcltk; do
     wine msiexec /a "$part.msi" /qn TARGETDIR='C:\Python312'
 done
@@ -66,5 +59,5 @@ wine "$python_win" -m pip install --no-index --find-links wheels --require-hashe
     --only-binary=:all: -r 'I:\build\windows-requirements.txt'
 wine "$python_win" -m pip check
 wine "$python_win" -m PyInstaller --clean --noconfirm --distpath 'I:\dist' \
-    --workpath 'C:\iaspal-build' 'I:\build\windows.spec' -- "${args[@]}"
+    --workpath 'C:\iaspal-build' 'I:\build\windows.spec'
 wine 'I:\dist\windows-x64\IASPal-cli.exe' --help

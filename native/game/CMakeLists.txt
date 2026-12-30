@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
-    project(IASPalNative LANGUAGES C CXX)
+    project(IASPalNative LANGUAGES CXX)
     include(CTest)
 endif()
 
@@ -23,32 +23,23 @@ if(NOT TARGET nlohmann_json::nlohmann_json)
     endif()
 endif()
 
-include(../lua54.cmake)
-set(iaspal_solver "${CMAKE_CURRENT_SOURCE_DIR}/../../runtime/ias_solver.lua")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${iaspal_solver}")
-file(READ "${iaspal_solver}" reference_source)
-string(LENGTH "${reference_source}" reference_length)
-set(reference_chunks "")
-foreach(offset RANGE 0 "${reference_length}" 8192)
-    string(SUBSTRING "${reference_source}" "${offset}" 8192 chunk)
-    string(APPEND reference_chunks "R\"iaspal(${chunk})iaspal\",\n")
-endforeach()
-file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ias_solver_chunks.inc" CONTENT "@reference_chunks@" @ONLY NEWLINE_STYLE LF)
-
 add_library(iaspal_game STATIC
-    ../solver.cpp ../curves.cpp ../lua_points.cpp
-    pose.cpp physics.cpp anchor_kernels.cpp bar_kernels.cpp broadphase_kernels.cpp chain_kernels.cpp clock_kernels.cpp
-    component_kernels.cpp contact_clock_host.cpp contact_kernels.cpp direct_host.cpp garment_kernels.cpp
-    host_kernels.cpp interpolation_kernels.cpp
-    link_kernels.cpp sampling_kernels.cpp strip_frame_kernels.cpp strip_kernels.cpp tail_kernels.cpp
+    ../solver.cpp ../curves.cpp
+    pose.cpp physics.cpp point_definition.cpp
+    secondary_builtins.cpp secondary_chain.cpp secondary_constraints.cpp secondary_contact.cpp
+    secondary_direct.cpp secondary_extra_component.cpp secondary_extra_garment.cpp secondary_extra_tail.cpp
+    secondary_frame.cpp secondary_local_strip.cpp secondary_ordinary_host.cpp secondary_pose.cpp secondary_value.cpp
+    generated/secondary_solver_0.cpp generated/secondary_solver_1.cpp
+    generated/secondary_solver_2.cpp generated/secondary_solver_3.cpp
+    generated/secondary_solver_4.cpp generated/secondary_solver_5.cpp
+    generated/secondary_solver_6.cpp generated/secondary_solver_7.cpp
     wardrobe.cpp session.cpp window.cpp)
-target_link_libraries(iaspal_game PUBLIC nlohmann_json::nlohmann_json PRIVATE ig_lua54)
-target_include_directories(iaspal_game PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(iaspal_game PUBLIC nlohmann_json::nlohmann_json)
 target_compile_features(iaspal_game PUBLIC cxx_std_17)
 target_include_directories(iaspal_game PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 set_target_properties(iaspal_game PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(MSVC)
-    target_compile_options(iaspal_game PUBLIC /utf-8 PRIVATE /fp:strict)
+    target_compile_options(iaspal_game PUBLIC /utf-8 PRIVATE /EHsc /fp:strict)
 else()
     target_compile_options(iaspal_game PRIVATE -ffp-contract=off)
 endif()

@@ -7,20 +7,10 @@ from pathlib import Path
 
 if sys.platform != "win32" or sys.maxsize <= 2**32:
     raise SystemExit("Build with Windows x64 Python.")
-if len(sys.argv) > 2:
-    raise SystemExit("Expected at most one IAS 2.2.1 solver archive after --")
-
 src = Path(SPECPATH).parent / "converter"
 sys.path.insert(0, str(src))
 from resources import bundle_data
 datas = bundle_data()
-if len(sys.argv) == 2:
-    from physics_source import solver
-    adapted = Path(workpath) / "ias_solver.lua"
-    adapted.write_text(solver(Path(sys.argv[1])), encoding="utf-8", newline="\n")
-    datas.append((str(adapted), "runtime"))
-else:
-    datas.append((str(src.parent / "runtime/ias_solver.lua"), "runtime"))
 datas.append((str(Path(sys.base_prefix) / "LICENSE.txt"), "licenses/Python"))
 # The NumPy hook already collects its complete dist-info/licenses directory.
 for name in ("Pillow", "py7zr", "pycryptodomex", "pybcj", "pyppmd",

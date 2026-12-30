@@ -48,7 +48,7 @@ local env=setmetatable({
         return assert(db[id])
     end,
 },{__index=_G})
-local f=assert(io.open('runtime/main.lua','rb'))
+local f=assert(io.open('tests/lua/reference/main.lua','rb'))
 local code=assert(loadstring(f:read('*a'),'@Z:\\Game\\ue4ss\\Mods\\IASPal\\Scripts\\main.lua'))
 f:close()
 setfenv(code,env)()

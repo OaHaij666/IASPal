@@ -1,7 +1,7 @@
 """Offline integrity and wardrobe checks for IASPal ordinary conversions.
 
 Usage: python verify_ordinary.py exported.zip [other.zip ...]
-Reads JSON or static Lua literals. This is a developer tool for this project's PAK v3 writer.
+Reads the JSON wardrobe descriptor. This is a developer tool for this project's PAK v3 writer.
 """
 import hashlib
 import json
@@ -11,8 +11,7 @@ import sys
 import zipfile
 
 import numpy as np
-import convert
-from ias_read import check, literal, num
+from ias_read import check, num
 
 
 def assets(pak):
@@ -81,18 +80,14 @@ def geometry(blob, bones):
 def verify(file):
     with zipfile.ZipFile(file) as z:
         check(z.testzip() is None,'ZIP CRC')
-        check(not any(k.endswith('ias_solver.lua') for k in z.namelist()),'unexpected physics')
+        check(not any(k.endswith('.lua') for k in z.namelist()), 'unexpected Lua script')
         def one(suffix):
             name, = [k for k in z.namelist() if k.endswith(suffix)]
             return z.read(name)
         report = json.loads(one('/IASPal-report.json'))
         check(report['rig']=='stock' and not report['chains'],'not an ordinary skin')
-        if report.get('game_runtime') == 'native':
-            avatar = json.loads(one('/avatar.json'))
-            check(avatar.get('schema') == 1, 'unsupported native descriptor schema')
-            check(not any(k.endswith('.lua') for k in z.namelist()), 'unexpected Lua in native package')
-        else:
-            avatar = literal(one('/avatar.lua').decode().removeprefix('return '))
+        avatar = json.loads(one('/avatar.json'))
+        check(avatar.get('schema') == 1, 'unsupported native descriptor schema')
         directory = report['asset_folder']
         check(not avatar['profiles'], 'unexpected physics')
         pak = one('/IASPal_'+directory+'.pak')

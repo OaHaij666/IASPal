@@ -294,9 +294,8 @@ static void testCoupledPhases() {
             }
         }
         if (row.mode == Mode::Link && row.commonRoot) {
-            // The embedded reference path creates a shared scope and rewrites
-            // every input row on every frame. Keep it alive long enough to
-            // catch Lua stack growth that a short visual test would miss.
+            // Exercise history reuse and temporary state reclamation over a
+            // long run with a linked profile.
             for (int i = 0; i < 12000; ++i) {
                 const auto &stable = state.step(animated, {}, 1, 1, 1.0 / 60);
                 check(stable.written[1] && stable.written[5], "long-running linked profile lost output");

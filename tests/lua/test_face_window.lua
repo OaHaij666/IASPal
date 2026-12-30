@@ -25,7 +25,7 @@ local lib={Create=function() return make('win') end,GetViewportScale=function() 
 local env=setmetatable({StaticConstructObject=make,FText=function(s) return s end,
     StaticFindObject=function(path) return path:match('Default__') and lib or path:match('%.([^%.]+)$') end},
     {__index=_G})
-local ui=setfenv(assert(loadfile('runtime/ias_window.lua')),env)()
+local ui=setfenv(assert(loadfile('tests/lua/reference/ias_window.lua')),env)()
 local data={index=1,total=1,name='avatar',mode='test',groups={},face={}}
 local action
 for i=1,8 do

@@ -5,7 +5,7 @@ local function yes() return true end
 local function noop() end
 local function pass(_,x) return x end
 local function key(i) return ('j%03d'):format(i) end
-local f=assert(io.open('runtime/main.lua','rb'))
+local f=assert(io.open('tests/lua/reference/main.lua','rb'))
 local code=f:read('*a')
 f:close()
 

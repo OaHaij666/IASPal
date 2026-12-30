@@ -6,14 +6,13 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
-from unittest.mock import patch as mock
 import zipfile
 
 import convert
 from ias_read import archive, descriptor_tables, uid, num
 from planner import validate_rules
-from test_archives import lua, patch
-from test_end_to_end import BODY, CAP, synthetic_skin
+from test_archives import lua, lua_literal, patch
+from test_end_to_end import BODY, CAP, stub_runtime, synthetic_skin
 
 
 def garment():
@@ -47,9 +46,9 @@ class GarmentTests(unittest.TestCase):
                 rows.append((kind,int(key,16),blob,record.payload()))
             for records in model['profiles'].values():
                 records[2][1]='strap'
-            rows.append(('lua',7,lua('local model = '+convert.literal(model))))
+            rows.append(('lua',7,lua('local model = '+lua_literal(model))))
             for fid in (BODY,CAP):
-                source = 'return {version=3,unit="'+uid(fid)+'",definition='+convert.literal(garment())+'}'
+                source = 'return {version=3,unit="'+uid(fid)+'",definition='+lua_literal(garment())+'}'
                 rows.append(('lua',100+fid,lua(source)))
             patch(root/'dressed',*rows)
             prepared=convert.prepare(root/'dressed',root/'work',materials=materials)
@@ -61,12 +60,10 @@ class GarmentTests(unittest.TestCase):
             self.assertNotEqual(dict(a['ids'])[3],dict(b['ids'])[3])
 
             output = root/'native.zip'
-            dll = root/'native.dll'
-            dll.write_bytes(b'test module')
             log = StringIO()
-            with mock.object(convert, 'native_runtime', return_value=dll), redirect_stdout(log):
+            with stub_runtime(root), redirect_stdout(log):
                 result = convert.main([str(root/'dressed'), '--materials', str(materials),
-                                       '--game-runtime', 'native', '--json', '-o', str(output)])
+                                       '--json', '-o', str(output)])
             self.assertEqual(result, 0, log.getvalue())
             with zipfile.ZipFile(output) as package:
                 descriptor = next(name for name in package.namelist() if name.endswith('/avatar.json'))

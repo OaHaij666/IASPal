@@ -13,11 +13,10 @@ import numpy as np
 from PIL import Image
 import convert
 import cooked
-from ias_read import literal
 import ordinary
 import stock_rigs
 from test_archives import patch, lua
-from test_end_to_end import BODY, CAP, HIDDEN, part, synthetic_skin
+from test_end_to_end import BODY, CAP, HIDDEN, part, stub_runtime, synthetic_skin
 from test_lod import put
 from test_materials import descriptor
 
@@ -65,6 +64,7 @@ class StockConversion(unittest.TestCase):
         self.root = Path(tmp.name)
         self.path = self.root/'普通'
         _,self.extra = synthetic_skin(self.root)
+        self.enterContext(stub_runtime(self.root))
 
     def cli(self,*args,source=None,fail=False,materials=True):
         capture = io.StringIO()
@@ -84,7 +84,7 @@ class StockConversion(unittest.TestCase):
         self.assertFalse(listing['plan']['physics'])
         self.assertFalse(any(b.get('supplied') for b in listing['model']['bindings'].values()))
         dest = self.root/'converted.zip'
-        result = self.cli('--body','EX-16-slim','--game-runtime','lua','-o',dest)
+        result = self.cli('--body','EX-16-slim','-o',dest)
         self.assertEqual(result['head'],'EX-16')
         self.assertEqual(result['rig'],'stock')
         self.assertEqual(result['render_components'],2)
@@ -92,8 +92,8 @@ class StockConversion(unittest.TestCase):
         self.assertEqual(result['chains'],0)
         with zipfile.ZipFile(dest) as z:
             self.assertIsNone(z.testzip())
-            self.assertFalse(any(k.endswith('ias_solver.lua') for k in z.namelist()))
-            data = literal(z.read(next(k for k in z.namelist() if k.endswith('/avatar.lua'))).decode()[7:])
+            self.assertFalse(any(k.endswith('.lua') for k in z.namelist()))
+            data = json.loads(z.read(next(k for k in z.namelist() if k.endswith('/avatar.json'))))
         group, = data['options']
         self.assertEqual(group['default'],'EX-16-slim/EX-16')
         self.assertEqual(len(group['options']),4)

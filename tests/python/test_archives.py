@@ -1,4 +1,5 @@
 """Synthetic IAS containers. No downloaded skins, solver, game or Lua runtime."""
+import json
 from pathlib import Path
 import struct
 import tempfile
@@ -27,6 +28,16 @@ local model =
 error("the loader must not execute this")
 """
 
+
+def lua_literal(obj):
+    if obj is None: return 'nil'
+    if isinstance(obj,list):
+        return '{'+','.join(map(lua_literal,obj))+'}'
+    if isinstance(obj,dict):
+        return '{'+','.join('['+lua_literal(k)+']='+lua_literal(v) for k,v in obj.items())+'}'
+    if isinstance(obj,str):
+        return '"'+''.join('\\%03d'%ord(c) if ord(c)<32 else '\\'+c if c in '"\\' else c for c in obj)+'"'
+    return json.dumps(obj,allow_nan=False)
 
 def lua(text):
     blob = text.encode('utf-8-sig')
