@@ -2,18 +2,18 @@
 
 把《绝地潜兵 2》（Helldivers 2）的人物模组带进《幻兽帕鲁》。IASPal 将 IAS 角色包和普通护甲替换模组转换成可安装的皮肤。进入单机世界后，按 **F4** 就能换角色、切换服装和配饰，或调整头发与衣物的摆动。
 
-**[下载 Windows x64 版](https://github.com/OaHaij666/IASPal/releases/download/v0.2.1-beta/IASPal-windows-x64.zip) · [下载 Linux x64 版](https://github.com/OaHaij666/IASPal/releases/download/v0.2.1-beta/IASPal-linux-x64.tar.gz) · [全部版本与发布说明](https://github.com/OaHaij666/IASPal/releases)**
+**[下载 Windows x64 版](https://github.com/OaHaij666/IASPal/releases/latest/download/IASPal-windows-x64.zip) · [下载 Linux x64 版](https://github.com/OaHaij666/IASPal/releases/latest/download/IASPal-linux-x64.tar.gz) · [全部版本与发布说明](https://github.com/OaHaij666/IASPal/releases)**
 
 ## 第一次使用
 
-准备好一个人物模组，并为《幻兽帕鲁》安装支持 `LoopInGameThreadAfterFrames` 的 UE4SS。转换器可以离线运行，无需安装《绝地潜兵 2》、IAS 客户端、Blender、虚幻引擎或 Python。
+准备好一个人物模组，并为《幻兽帕鲁》安装 UE4SS 4.0.0（构建 `30afe5ff`）。转换器可以离线运行，无需安装《绝地潜兵 2》、IAS 客户端、Blender、虚幻引擎或 Python。
 
 1. **打开转换器。** 完整解压下载包，Windows 运行 `IASPal.exe`，Linux 运行 `./IASPal`。
 2. **选择人物。** 点击「打开人物包」，选择 `.zip` 或 `.7z`。如果作者将模型和材质分开发布，先打开 `PurePatch`，再点「补充材质包」选择配套的 `SharedMaterials`。
 3. **导出安装包。** 选择初始外观，点击「导出安装包」。想在游戏里切换其他外观，请保持「仅导出当前组合」未勾选。
 4. **安装并打开衣橱。** 退出游戏，把导出 ZIP 里的 `Pal` 文件夹合并到游戏根目录下已有的 `Pal` 文件夹。进入单机世界，按 **F4** 打开衣橱。
 
-首次导出的皮肤包已包含衣橱。升级时可用新版转换器重新导出皮肤。[安装、更新与卸载](docs/INSTALL.txt)
+首次导出的皮肤包已包含 C++ 衣橱。已有 Lua 版皮肤请用新版转换器从 HD2 原包重新导出，并按安装说明移走旧衣橱和旧皮肤。[安装、更新与卸载](docs/INSTALL.txt)
 
 ## 在衣橱里能做什么
 

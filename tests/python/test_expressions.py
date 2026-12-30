@@ -98,7 +98,7 @@ class ExpressionTests(unittest.TestCase):
                 out=root/'out.zip'
                 log=io.StringIO()
                 with redirect_stdout(log):
-                    status=convert.main([str(source),'--json','-o',str(out)])
+                    status=convert.main([str(source),'--json','--game-runtime','lua','-o',str(out)])
                 self.assertEqual(status,0,log.getvalue())
                 report=json.loads(log.getvalue())
                 self.assertEqual(report['geometry']['morph_helpers'],2)

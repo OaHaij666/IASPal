@@ -17,6 +17,7 @@ constexpr std::uint8_t visible = 0;
 constexpr std::uint8_t hitTestInvisible = 3;
 constexpr std::uint8_t selfHitTestInvisible = 4;
 constexpr std::uint8_t clipToBounds = 1;
+constexpr std::uint8_t checkBoxChecked = 1;
 using Vec2 = std::array<double, 2>;
 
 void linear_color(Args args, WidgetColor color) {
@@ -196,7 +197,10 @@ public:
     }
 
     bool checked(Object* hit) override {
-        return engine_.call<bool>(hit, L"IsChecked");
+        // Native Slate toggles update UCheckBox::CheckedState in the click
+        // callback. These checkboxes have no binding that could override it.
+        // Read the reflected property to avoid one ProcessEvent per target.
+        return engine_.get<std::uint8_t>(hit, L"CheckedState") == checkBoxChecked;
     }
     void clear_check(Object* hit) override {
         engine_.call<void>(hit, L"SetIsChecked", [](Args& args) {

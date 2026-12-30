@@ -20,4 +20,4 @@ IASPal-cli "人物.7z" --check --json --materials "SharedMaterials.zip"
 
 ## 交付
 
-修复后用相同输入、材质和配置重新导出，检查 ZIP、PAK 摘要、`avatar.lua`、报告中的选项、骨骼、物理链和警告。交付修复包、最小配置、复现命令和仍需实机确认的事项。
+修复后用相同输入、材质和配置重新导出，检查 ZIP、PAK 摘要及报告中的选项、骨骼、物理链和警告。默认运行时的皮肤描述为 `avatar.json`，Lua 兼容包的皮肤描述为 `Scripts/avatar.lua`。交付修复包、最小配置、复现命令和仍需实机确认的事项。

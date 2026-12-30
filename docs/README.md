@@ -19,16 +19,16 @@ Windows 的两个程序共用同目录的 `_internal`，请一起移动。Linux 
 2. 先用推荐的身体和头部方案。比例留空就按双腿绑定姿态自动匹配。右侧各组是作者给该人物定义的初始差分。更换体型后，不适用的组会变灰。
 3. 默认保留可切换差分和兼容的附加骨物理。勾选「仅导出当前组合」能缩小包，游戏里将无法切换这套皮肤的差分。原包缺失某个未选差分时也可以试这个选项。
 4. 点「导出安装包」，等校验结束再点「打开目录」。若有错误，点「查看详情」或「导出诊断」，参照 [iaspal-repair Skill](https://github.com/OaHaij666/IASPal/tree/master/skills/iaspal-repair) 修复。修改原始输入文件之后需要重新打开人物包。
-5. 先安装支持 `LoopInGameThreadAfterFrames` 的 UE4SS，本项目测试环境为 4.0.0。关闭游戏，将**转换结果**内的 `Pal` 目录合并到包含 `Pal` 的游戏根目录。保留其他模组和配置，首次测试建议备份。Linux 运行游戏时使用同一套 Windows 版游戏文件。
+5. 先安装 UE4SS 4.0.0（构建 `30afe5ff`）。关闭游戏，将**转换结果**内的 `Pal` 目录合并到包含 `Pal` 的游戏根目录。Linux 通过 Proton 使用同一套 Windows 版游戏文件。
 6. 进入单机世界后按 **F4** 打开或关闭衣橱。用箭头切换已安装的皮肤，各自的差分独立。F5 控制附加骨物理，F7 切换皮肤，F9 应用或还原，F10 控制动作补偿。详见 [INSTALL.txt](INSTALL.txt)。
 
 **升级和卸载**。每个皮肤由 `Pal/Content/Paks/~mods/IASPal_<编号>.pak` 和 `Pal/Binaries/Win64/ue4ss/Mods/IASPal_<编号>/` 组成，编号见转换报告的 `asset_folder`。新版本会根据贴图和网格数据重新计算编号。更新同一套皮肤时，先备份并移走它的旧编号两项，避免重复显示。多个皮肤共用 `IASPalUI.pak` 和 `Mods/IASPal/`，合并时保留新版共有文件。仅在最后一套卸载后移走共有文件。
 
-### 测试 C++ 游戏运行时
+### 游戏运行时
 
-命令行的 `--game-runtime native` 需要已构建并放入运行时目录的 Win64 `IASPalNative.dll`。Windows 原生游戏和 Linux 下通过 Proton 运行的游戏使用同一份 DLL。转换器在没有该文件时会报告缺失。图形界面和默认命令行导出继续使用 Lua 游戏运行时。开发者打包已嵌入该模块的转换器时，运行 `python build/release.py --native-preview` 生成本地测试包。
+发行版的窗口和命令行默认导出 C++ 衣橱。安装包包含共用的 `Mods/IASPal/dlls/main.dll` 和每套皮肤的 `Mods/IASPal_<编号>/avatar.json`。普通骨链以及复杂物理中的扫掠碰撞、衣物驱动和多链约束使用 C++，复杂配置仍使用内嵌 Lua 管理部分解算步骤。
 
-原生测试包提供一份 `Mods/IASPal/dlls/main.dll` 和每套皮肤的 `Mods/IASPal_<编号>/avatar.json`。普通物理使用 C++ 快速路径，复杂 IAS 物理由 DLL 内嵌的 IAS 2.2.1 参考求解器执行，因此附加骨物理、动态碰撞和衣物驱动可以一起导出。只验证外观时，可显式追加 `--no-physics`。已有 Lua 皮肤请从 HD2 原包重新导出，切换模式前按[安装说明](INSTALL.txt)备份现有文件。
+已有 Lua 皮肤请从 HD2 原包重新导出，切换模式前按安装说明备份现有文件。需要 Lua 兼容包时，在命令行追加 `--game-runtime lua`。源码运行时会在缺少 C++ 模块的情况下使用 Lua。[安装说明](INSTALL.txt)
 
 ### 调节衣橱的物理效果
 
@@ -85,7 +85,7 @@ IAS 2.2.1 的头发、衣物和附加骨骼物理随有相应配置的角色导�
 | `-o 路径`、`--force` | 默认在原包旁生成 `原名-Palworld.zip`。已有目标时会拒绝，确认可覆盖再加 `--force`。 |
 | `--json` | 输出供程序读取的 JSON。正常为 0，转换失败为 1，参数错误为 2。 |
 | `--gui` | 命令行打开窗口，可预载人物包、材质包、表情包和修复配置。 |
-| `--game-runtime` | 默认 `lua`。`native` 用于试验 C++ 游戏运行时，不能与 `--solver` 同用。 |
+| `--game-runtime` | 发行版默认 `native`。`lua` 导出兼容包，可配合 `--solver` 指定求解器。 |
 
 ## 原版骨架库
 

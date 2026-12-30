@@ -87,27 +87,21 @@ def pack_windows(staging):
     return target
 
 
-def verify_runtime(native_preview=False):
+def verify_runtime():
     from PyInstaller.archive.readers import CArchiveReader
 
     linux = CArchiveReader(str(DIST / LINUX / 'IASPal'))
     windows = DIST / WINDOWS / '_internal'
-    files = ['main.lua', 'ias_window.lua', 'ias_solver.lua']
+    files = ['main.lua', 'ias_window.lua', 'ias_solver.lua', 'LICENSE-Lua.txt']
     native = 'IASPalNative.dll'
     physics = 'ias_physics.dll'
-    has_native = (ROOT / 'runtime' / native).is_file()
-    if native_preview and not has_native:
-        raise FileNotFoundError('Build and install IASPalNative.dll before packaging a native preview')
-    if has_native and not native_preview:
-        raise ValueError('Native runtime is experimental. Use --native-preview when packaging a preview for testing')
+    if not (ROOT / 'runtime' / native).is_file():
+        raise FileNotFoundError('Build and install IASPalNative.dll before packaging the release (docs/BUILD.md)')
+    files.extend((native, 'LICENSE-nlohmann-json.txt'))
     if (ROOT / 'runtime' / physics).is_file():
-        files.extend((physics, 'LICENSE-Lua.txt'))
-    elif not has_native:
-        raise FileNotFoundError('Build and install the IASPal game runtime before release (docs/BUILD.md)')
-    if has_native:
-        files.extend((native, 'LICENSE-nlohmann-json.txt'))
-    elif f'runtime/{native}' in linux.toc or (windows / 'runtime' / native).exists():
-        raise ValueError('Found a bundled IASPalNative.dll without the matching build output')
+        files.append(physics)
+    elif f'runtime/{physics}' in linux.toc or (windows / 'runtime' / physics).exists():
+        raise ValueError(f'Found a bundled {physics} without the matching build output')
     for name in files:
         path = f'runtime/{name}'
         expected = (ROOT / path).read_bytes()
@@ -137,10 +131,8 @@ def pack_skill(staging):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--native-preview', action='store_true',
-                        help='Package converters with the experimental C++ module for local testing')
-    args = parser.parse_args(argv)
-    verify_runtime(args.native_preview)
+    parser.parse_args(argv)
+    verify_runtime()
     with tempfile.TemporaryDirectory(dir=DIST) as tmp:
         builds=pack_linux(Path(tmp)),pack_windows(Path(tmp)),pack_skill(Path(tmp))
         checks=Path(tmp)/'SHA256SUMS.txt'

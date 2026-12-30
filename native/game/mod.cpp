@@ -40,7 +40,7 @@ class Mod final : public RC::CppUserModBase {
 public:
     Mod() : game_(engine_, write_log), window_(engine_) {
         ModName = STR("IASPal");
-        ModVersion = STR("native-preview");
+        ModVersion = STR("1.0.0");
         ModDescription = STR("IASPal wardrobe and pose runtime");
     }
 

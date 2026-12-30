@@ -1,4 +1,21 @@
 #include "physics.hpp"
+#include "anchor_kernels.hpp"
+#include "bar_kernels.hpp"
+#include "broadphase_kernels.hpp"
+#include "chain_kernels.hpp"
+#include "clock_kernels.hpp"
+#include "component_kernels.hpp"
+#include "contact_clock_host.hpp"
+#include "contact_kernels.hpp"
+#include "direct_host.hpp"
+#include "garment_kernels.hpp"
+#include "host_kernels.hpp"
+#include "interpolation_kernels.hpp"
+#include "link_kernels.hpp"
+#include "sampling_kernels.hpp"
+#include "strip_frame_kernels.hpp"
+#include "strip_kernels.hpp"
+#include "tail_kernels.hpp"
 #include "../lua_points.h"
 
 #include <algorithm>
@@ -165,6 +182,23 @@ struct PhysicsState::Reference {
         lua_pop(lua, 1);
         luaL_requiref(lua, LUA_STRLIBNAME, luaopen_string, 1);
         lua_pop(lua, 1);
+        installAnchorKernels(lua);
+        installBarKernels(lua);
+        installBroadphaseKernels(lua);
+        installChainKernels(lua);
+        installClockKernels(lua);
+        installComponentKernels(lua);
+        installContactClockHost(lua);
+        installContactKernels(lua);
+        installDirectHost(lua);
+        installGarmentKernels(lua);
+        installHostKernels(lua);
+        installInterpolationKernels(lua);
+        installLinkKernels(lua);
+        installSamplingKernels(lua);
+        installStripFrameKernels(lua);
+        installStripKernels(lua);
+        installTailKernels(lua);
         lua_pushnil(lua);
         lua_setglobal(lua, "dofile");
         lua_pushnil(lua);
@@ -211,6 +245,7 @@ struct PhysicsState::Profile {
     Json definition;
     std::string variant;
     std::unique_ptr<Solver> points;
+    HostFrame *nativeFrame = nullptr;
     std::vector<std::string> shareKeys;
     std::vector<std::size_t> ids;
     std::vector<Id> reads, writes;
@@ -254,6 +289,7 @@ struct PhysicsState::Profile {
         checkLua(lua, lua_pcall(lua, 6, 1, 0));
 
         const auto ref = lua_gettop(lua);
+        nativeFrame = hostFrame(lua, ref);
         lua_getfield(lua, ref, "root");
         const auto root = lua_gettop(lua);
         lua_rawgeti(lua, LUA_REGISTRYINDEX, luaDefinition);
@@ -309,15 +345,19 @@ struct PhysicsState::Profile {
         lua_getfield(lua, current, "u");
         lua_getfield(lua, -1, "input");
         for (auto id : reads) {
-            lua_createtable(lua, 7, 0);
+            // The bind allocates every input row, and IAS samples those rows
+            // into its own history buffers. Refresh the values in place.
+            lua_rawgeti(lua, -1, id);
             pushPose(lua, samples[ids[id]]);
-            lua_rawseti(lua, -2, id);
+            lua_pop(lua, 1);
         }
         lua_pop(lua, 2);
         if (reset || restart) {
             lua_pushnil(lua);
             lua_setfield(lua, current, "previous");
         }
+        if (nativeFrame)
+            nativeFrame->setInput(samples, ids);
         lua_getfield(lua, current, "step");
         lua_pushvalue(lua, current);
         lua_pushnumber(lua, dt);
@@ -326,6 +366,14 @@ struct PhysicsState::Profile {
         else
             lua_pushnil(lua);
         checkLua(lua, lua_pcall(lua, 3, 0, 0));
+
+        if (nativeFrame) {
+            for (auto id : writes)
+                require(finite(nativeFrame->written[id]), "non-finite IAS pose output");
+            const Result result{nativeFrame->ticks, resets != nativeFrame->resets};
+            resets = nativeFrame->resets;
+            return result;
+        }
 
         const auto resetCount = fieldInteger(lua, current, "resets");
         const Result result{static_cast<int>(fieldInteger(lua, current, "ticks")), resets != resetCount};
@@ -349,7 +397,11 @@ struct PhysicsState::Profile {
         return result;
     }
 
-    const Pose &pose(Id id) const { return points ? points->output[id] : output[id]; }
+    const Pose &pose(Id id) const {
+        if (points)
+            return points->output[id];
+        return nativeFrame ? nativeFrame->written[id] : output[id];
+    }
 };
 
 PhysicsState::PhysicsState() = default;

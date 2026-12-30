@@ -36,9 +36,9 @@ cmake --install local/physics-win --config Release --component physics --prefix 
 
 Linux 交叉编译时在配置命令中传入 Windows x64 CMake 工具链，用 Proton 运行生成的 `ig_lua_runner.exe tests/lua/test_native.lua <DLL路径>`。可追加可信的本地 `avatar.lua` 文件以逐帧比较普通骨骼链。Linux 原生构建的 .so 仅用于本机回归。
 
-## 纯 C++ 游戏端预览
+## C++ 游戏运行时
 
-该分支用 C++ 处理衣橱、换肤、姿态、表情和骨骼物理。Python 转换器默认仍导出 Lua 游戏端。普通点约束链使用 C++ 快速求解器，关联条带、动态碰撞、连续扫掠、衣物驱动和共享时钟等复杂配置直接嵌入 IAS 2.2.1 Lua 参考求解器，保持完整机制与求解顺序。原生运行时不会因复杂物理降级为无物理外观，只有描述本身无效时才记录绑定错误。
+发行版默认导出 C++ 衣橱，负责换肤、姿态、表情和骨骼物理。普通点约束链直接使用 C++ 求解器。复杂配置以 IAS 2.2.1 为基准，骨架采样、固定步进、粒子积分、连续扫掠、链条拟合、多链约束和局部姿态回写的主要循环已接入 C++。内嵌 Lua 仍执行配置绑定、部分衣物与碰撞约束调度和特殊接触响应。外置 Lua 求解器也用于兼容导出和对照测试。
 
 不依赖游戏的原生测试可在 Linux 或 Windows 上运行，需要 CMake 3.22 和 C++17 编译器。首次配置拉取固定版本的 nlohmann/json，也可通过 `-DIASPAL_JSON_SOURCE=<本地源码目录>` 传入 3.12.0。
 
@@ -56,7 +56,7 @@ cmake --build local/native-ue4ss --target IASPalNative
 cmake --install local/native-ue4ss --component iaspal-native --prefix .
 ```
 
-安装目标将 DLL 放到 `runtime/IASPalNative.dll`。使用 `--game-runtime native` 导出含物理的预览 ZIP，或追加 `--no-physics` 导出外观测试 ZIP。在隔离游戏目录中使用原生管理器测试，安装方式见导出包内的 `INSTALL.txt`。本地预览打包使用 `python build/release.py --native-preview`。
+安装目标将 DLL 放到 `runtime/IASPalNative.dll`。转换器默认使用该模块。可指定 `--game-runtime native` 明确要求原生模块，或指定 `--game-runtime lua` 导出兼容包。发行打包需要原生模块，安装方法见导出包内的 `INSTALL.txt`。
 
 ## 回归和打包
 
@@ -69,7 +69,9 @@ python build/release.py
 (cd dist && sha256sum -c SHA256SUMS.txt)
 ```
 
-建议从两端发行包分别导出同一套带物理的皮肤，对照安装包中的 ias_physics.dll 和 Lua。两个打包脚本均可在命令末尾附加一个 IAS 2.2.1 SDK 源码 ZIP 路径，替换默认的仓库求解器。发布时会校验全部 Lua 与 runtime/ 一致。Windows 跨平台构建脚本使用独立的 Wine 前缀，会下载并校验 Python 安装组件和依赖。原生 Windows 构建见 build/windows.spec 顶部说明。仅运行源码时可使用 `--solver` 指定物理归档。
+从两端发行包分别导出同一套带物理的皮肤。默认模式使用 `dlls/main.dll` 和 `avatar.json`，复杂物理使用 DLL 内嵌的求解代码。另用 `--game-runtime lua` 验证兼容包，其中的 `Scripts/` 包含外置 Lua 脚本和可选的 `ias_physics.dll`。检查各模式下的模型 PAK 摘要一致，并将 DLL 和脚本与 `runtime/` 的构建产物逐一核对。两个打包脚本允许追加 IAS 2.2.1 SDK 源码 ZIP 路径，用于替换兼容包的求解器。发行校验要求两端程序内的脚本和 DLL 与 `runtime/` 一致。
+
+Windows 跨平台构建脚本使用独立的 Wine 前缀，会下载并校验 Python 安装组件和依赖。原生 Windows 构建见 `build/windows.spec` 顶部说明。也可用转换器的 `--game-runtime lua --solver <源码 ZIP>` 为单次导出指定兼容求解器。
 
 测试脚本默认运行转换器与采集器的 Python 用例，以及 Lua 衣橱和骨架测试。默认验证仓库运行时的物理幅度、动态碰撞、衣物曲线、多部件和表情时序。也可显式传入打包后的求解器路径。实际游戏画面、动作接缝和连续换肤仍需单独验证。
 

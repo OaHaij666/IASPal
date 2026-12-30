@@ -351,6 +351,52 @@ static void testSweptContacts() {
     }
 }
 
+static void testDirectGarment() {
+    // Independent V2 roots plus a compact capsule enter the direct guided
+    // solver. Check both a catch-up frame and a display-only frame against
+    // the IAS 2.2.1 Lua reference.
+    auto unconstrained = [](Id id) {
+        return Json::array({Json::array({id}), .08, .2, -1, 0, .015, Json::array()});
+    };
+    const Json first = {{"force", {0, .0001, -.0005}},
+                        {"j", {unconstrained(1), unconstrained(2), unconstrained(3)}}};
+    const Json second = {{"force", {.0003, -.0004, -.0005}},
+                         {"j", {unconstrained(4), unconstrained(5), unconstrained(6)}}};
+    const Json definition = {
+        {"count", 6}, {"sources", {1, 4}}, {"poseVersion", 2}, {"poseChainOrder", {1, 2}},
+        {"chains", {first, second}}, {"rules", Json::array()},
+        {"cols", {{2, 3, 0, 0, 0, 0, 0, 0, .045, 1},
+                  {4, 4, -.025, 0, -.21, -.025, 0, -.4, .035, 1}}},
+        {"dynamic", {{1, {5, 6}, {2}}}}, {"tailRecovery", {1, 2}},
+        {"localBones", {bone(2, 1, -.2), bone(3, 2, -.2), bone(5, 4, -.2), bone(6, 5, -.2)}}
+    };
+    const Json descriptor = {{"definition", definition}, {"parents", {0, 1, 2, 0, 4, 5}},
+                             {"ids", {{1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}, {6, 6}}}};
+    PhysicsState state;
+    state.configure(Json::array({descriptor}), {}, 6);
+    checkBound(state);
+    Poses animated = {{{0, 0, 0}, {}}, {{0, 0, -20}, {}}, {{0, 0, -40}, {}},
+                      {{-5, 0, 0}, {}}, {{-5, 0, -20}, {}}, {{-5, 0, -40}, {}}};
+    constexpr double rates[] = {1. / 144, 1. / 60, 1. / 30, 1. / 120};
+    for (int i = 0; i <= 120; ++i) {
+        animated[0].p.x = -1.5 * std::sin(i / 9.);
+        animated[3].p.x = -5 + 1.2 * std::sin(i / 7.);
+        const auto &v = state.step(animated, {}, 1, 1, rates[i % 4]);
+        check(v.resets == (i == 0 ? 1 : 0) && v.written[1] && v.written[5],
+              "direct garment lost its clock or particle output");
+        if (i == 6 || i == 120) {
+            const auto pose = v.poses[5];
+            const Vec expected = i == 6 ? Vec{-4.5915935297262696, -.40447044487392569, -39.990171550764082} :
+                Vec{-6.7125638432564578, -.45962772573807842, -39.988455582018751};
+            const double x = i == 6 ? -.00012622709286184676 : -.00031852671822441822;
+            const double y = i == 6 ? .00039567556083435851 : .00030335594990530898;
+            check(v.ticks == (i == 6 ? 2 : 0) && (pose.p - expected).squared() < 1.e-14 &&
+                  std::abs(pose.q.x - x) + std::abs(pose.q.y - y) < 1.e-9,
+                  "direct garment display diverges from Lua");
+        }
+    }
+}
+
 static void testUnsupported() {
     PhysicsState state;
     Json valid = strand("a", 2, 3);
@@ -376,6 +422,7 @@ int main(int argc, char **argv) {
         testGuidedPhysics();
         testCoupledPhases();
         testSweptContacts();
+        testDirectGarment();
         testUnsupported();
         std::cout << "PASS native physics clocks, physics amplitude, profile reuse, garment curves, coupled strands and dynamic spheres, and rejection\n";
         for (int i = 1; i < argc; ++i) {

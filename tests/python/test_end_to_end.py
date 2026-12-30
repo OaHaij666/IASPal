@@ -159,7 +159,7 @@ class ConversionTests(unittest.TestCase):
 
     def exported(self, name, *args):
         dest = self.root / name
-        result = self.cli('-o', dest, *args)
+        result = self.cli('--game-runtime', 'lua', '-o', dest, *args)
         folder = result['asset_folder']
         base = 'Pal/Binaries/Win64/ue4ss/Mods/'
         mod = base+'IASPal_'+folder+'/'
@@ -199,7 +199,7 @@ class ConversionTests(unittest.TestCase):
                            TEMPLATES=self.root/'assets/templates/templates.zip'):
             self.assertEqual(resources.native_runtime(), dll)
             self.assertIn((str(dll), 'runtime'), resources.bundle_data())
-            result = self.cli('--game-runtime', 'native', '-o', output)
+            result = self.cli('-o', output)
             dll.write_bytes(stub + b'start_mod\0')
             with self.assertRaisesRegex(ValueError, 'Windows x64 UE4SS'):
                 resources.native_runtime()
@@ -214,8 +214,8 @@ class ConversionTests(unittest.TestCase):
             self.assertFalse(any(name.endswith('.lua') for name in archive.namelist()))
             self.assertEqual(archive.read(mods+'IASPal/dlls/main.dll'), stub + b'start_mod\0uninstall_mod\0')
             self.assertIn(mods+'IASPal/enabled.txt', archive.namelist())
-            license = 'LICENSE-nlohmann-json.txt'
-            self.assertEqual(archive.read(mods+'IASPal/'+license), (convert.RUNTIME/license).read_bytes())
+            for name in ('LICENSE-nlohmann-json.txt', 'LICENSE-Lua.txt'):
+                self.assertEqual(archive.read(mods+'IASPal/'+name), (convert.RUNTIME/name).read_bytes())
             self.assertNotIn(skin+'enabled.txt', archive.namelist())
             for name in archive.namelist():
                 if name.endswith('.pak'):

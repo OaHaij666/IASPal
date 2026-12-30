@@ -5,7 +5,7 @@ if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     include(CTest)
 endif()
 
-option(IASPAL_UE4SS_MOD "Build the experimental UE4SS Win64 runtime" OFF)
+option(IASPAL_UE4SS_MOD "Build the UE4SS Win64 runtime" OFF)
 set(IASPAL_JSON_SOURCE "" CACHE PATH "Path to a local nlohmann/json v3.12.0 checkout")
 
 if(NOT TARGET nlohmann_json::nlohmann_json)
@@ -37,7 +37,11 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/ias_solver_chunks.inc" CONTEN
 
 add_library(iaspal_game STATIC
     ../solver.cpp ../curves.cpp ../lua_points.cpp
-    pose.cpp physics.cpp wardrobe.cpp session.cpp window.cpp)
+    pose.cpp physics.cpp anchor_kernels.cpp bar_kernels.cpp broadphase_kernels.cpp chain_kernels.cpp clock_kernels.cpp
+    component_kernels.cpp contact_clock_host.cpp contact_kernels.cpp direct_host.cpp garment_kernels.cpp
+    host_kernels.cpp interpolation_kernels.cpp
+    link_kernels.cpp sampling_kernels.cpp strip_frame_kernels.cpp strip_kernels.cpp tail_kernels.cpp
+    wardrobe.cpp session.cpp window.cpp)
 target_link_libraries(iaspal_game PUBLIC nlohmann_json::nlohmann_json PRIVATE ig_lua54)
 target_include_directories(iaspal_game PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_features(iaspal_game PUBLIC cxx_std_17)

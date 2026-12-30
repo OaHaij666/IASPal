@@ -41,8 +41,11 @@ def bundle_data():
              TEMPLATES, ASSETS / 'icons' / 'iaspal.png',
              ASSETS / 'data' / 'hd2_stock_rigs.json.zlib',
              ASSETS / 'data' / 'hd2_stock_rigs.meta.json']
-    files.extend(physics_files())
+    legacy_physics = physics_files()
+    files.extend(legacy_physics)
     native = native_runtime()
     if native is not None:
         files.extend((native, RUNTIME / 'LICENSE-nlohmann-json.txt'))
+        if not legacy_physics:
+            files.append(RUNTIME / 'LICENSE-Lua.txt')
     return [(str(f), str(f.parent.relative_to(ROOT))) for f in files]

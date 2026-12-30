@@ -529,6 +529,11 @@ function M.find(a,b,an,bn,c,cn,ra,rb,terminalNear)
     end
 end
 
+if IASPalContactKernels then
+    M.closest=IASPalContactKernels.closest
+    M.prepare=IASPalContactKernels.prepare
+    M.find=IASPalContactKernels.find
+end
 return M
 
 end)()
@@ -577,6 +582,7 @@ local function updateColliderBounds(profile,n,box)
     end
 end
 
+if IASPalBroadphaseKernels then updateColliderBounds=IASPalBroadphaseKernels.updateColliderBounds end
 local function collider_points(profile,poses,fixed,historyOnly,shared)
     local previous=profile.previousPose
     profile.sweepStart=previous
@@ -928,6 +934,7 @@ local function linkProjection(link,poses,gain)
 end
 
 -- Unit tangent and width axes without temporary vector tables.
+linkProjection=IASPalLinkProjection or linkProjection
 local function axis(x,y,z,fx,fy,fz)
     local length=sqrt(x*x+y*y+z*z)
     if length>1e-7 then
@@ -1071,6 +1078,7 @@ local function stripFrames(p,poses,over,publish,selection)
     return true
 end
 
+if IASPalStripFrameKernels then stripFrames=IASPalStripFrameKernels.stripFrames end
 -- A dependency joins the entire connected component, including every
 -- possible capsule target, even on a tick when the broad phase is empty.
 -- Sharing a read-only animation root or a static collider is harmless.
@@ -1522,6 +1530,8 @@ local function dynamicEndpoints(bar,over,a,b)
         b[1],b[2],b[3]=rotate(over[c[1]],c[6],c[7],c[8])
     end
 end
+
+if IASPalContactKernels then dynamicEndpoints=IASPalContactKernels.dynamicEndpoints end
 
 -- A nearby list is valid until an endpoint or an eligible particle leaves
 -- its padded interval. Refit only the affected intervals; a particle moved
@@ -2327,6 +2337,9 @@ local function projectDynamic(p,over,sweep)
     return residual
 end
 
+if IASPalContactKernels then
+    projectDynamic=IASPalContactKernels.bindProjectDynamic(pushDynamic,pushDynamicBody,dynamicParticles,translateNode)
+end
 local function projectGroups(p,poses,over,sweep)
     local residual=0
     if p.links then
@@ -2379,6 +2392,7 @@ local function coneDirection(dx,dy,dz,a,b,c,dot,j)
     local inv=1/sqrt(n)
     return dx*cosine+(x*inv)*sine,dy*cosine+(y*inv)*sine,dz*cosine+(z*inv)*sine
 end
+if IASPalStripFrameKernels then coneDirection=IASPalStripFrameKernels.coneDirection end
 -- Collision masks are immutable author data. Share this topology across
 -- instances and clocks; contact history belongs to the individual instance.
 local masks=setmetatable({},{__mode="k"})
@@ -2580,6 +2594,7 @@ local function edgeFrame(state,j,parent,target)
     else state.rx,state.ry,state.rz=state.ux,state.uy,state.uz end
 end
 
+if IASPalBroadphaseKernels then edgeFrame=IASPalBroadphaseKernels.edgeFrame end
 local function jointAxis(state,frame,bent,qi,qj,qk,qw)
     local x,y,z=frame.ax,frame.ay,frame.az
     if bent then x,y,z=rotateBy(qi,qj,qk,qw,x,y,z) end
@@ -2697,6 +2712,7 @@ local function fitChain(ch,states,first,checkProgress)
     return checkProgress and not unchanged
 end
 
+if IASPalChainKernels then fitChain=IASPalChainKernels.fitChain end
 pushEdge=function(a,b,t,nx,ny,nz,depth,moveParent)
     if depth<=1e-7 then return 0 end
     local length=(b.animation or b).length
@@ -2739,6 +2755,7 @@ pushEdge=function(a,b,t,nx,ny,nz,depth,moveParent)
     return max(da,db)
 end
 
+if IASPalTailKernels then pushEdge=IASPalTailKernels.pushEdge end
 local function projectImpact(a,b,c,t,v,nx,ny,nz,ra,rb,moveParent)
     local dx=a[1]+t*(b[1]-a[1])-c[1]-v*c[4]
     local dy=a[2]+t*(b[2]-a[2])-c[2]-v*c[5]
@@ -2751,6 +2768,7 @@ end
 -- A separating plane for a convex body also separates the whole tapered
 -- edge when both endpoint spheres lie outside. Reuse the plane while a
 -- length or angle projection moves those endpoints on its clear side.
+if IASPalContactKernels then projectImpact=IASPalContactKernels.projectImpact end
 local function supportPlane(col,x,y,z)
     local offset=col[1]*x+col[2]*y+col[3]*z
     if col[9]==1 then offset=offset+max(0,col[4]*x+col[5]*y+col[6]*z) end
@@ -2829,6 +2847,7 @@ end
 -- The cached neighbours enclose both the moving vertices and each collider's
 -- curved sweep. Revalidate them after constraint projection as well as on the
 -- next tick, so one contact can push an edge into a previously distant body.
+if IASPalContactKernels then sweptImpact=IASPalContactKernels.sweptImpact end
 local function activeContacts(states,p,first)
     local chain=states.bounds
     local rebuild=not chain
@@ -2936,6 +2955,7 @@ local function activeContacts(states,p,first)
     return active,true
 end
 
+if IASPalBroadphaseKernels then activeContacts=IASPalBroadphaseKernels.activeContacts end
 local function preparePair(pair,states,p,reset)
     local n,idx=pair.node,pair.collider
     pair.tick=states.tick
@@ -3013,6 +3033,7 @@ end
 -- Use only normal displacement achieved by the projection, so a pinned or
 -- angle-limited edge cannot gain speed from unresolved penetration. Display
 -- projections and further position iterations never apply a second impulse.
+if IASPalContactKernels then refreshEdge=IASPalContactKernels.refreshEdge end
 local function carryNormal(a,b,moveParent,t,nx,ny,nz,travel)
     if travel<=1e-8 then return end
     local wa=1-t
@@ -3043,6 +3064,7 @@ end
 
 -- The separating normal closest to n on the unit circle p.axis = radius.
 -- p is the offset from a cap centre, or its projection onto an axial slice.
+if IASPalContactKernels then carryImpact=IASPalContactKernels.carryImpact end
 local function tangentAxis(px,py,pz,nx,ny,nz,radius)
     local length2=px*px+py*py+pz*pz
     if length2<radius*radius or length2<1e-24 then return end
@@ -3113,6 +3135,7 @@ local function fitContactCone(ch,states,n,nx,ny,nz)
     b[1],b[2],b[3]=a[1]+length*u,a[2]+length*v,a[3]+length*w
 end
 
+if IASPalChainKernels then fitContactCone=IASPalChainKernels.fitContactCone end
 -- Preserve the first impulse. For residual overlaps solve against a common
 -- support plane, so restoring the link length will not undo the correction.
 local function separateEdge(ch,states,pair,terminal)
@@ -3161,6 +3184,7 @@ local function separateEdge(ch,states,pair,terminal)
 end
 
 -- Discrete point rechecks only need a normal for penetrating samples.
+if IASPalContactKernels then separateEdge=IASPalContactKernels.bindSeparateEdge(fitContactCone) end
 local function displacePoint(a,b,c,r)
     local x,y,z=b[1]-c[1],b[2]-c[2],b[3]-c[3]
     if c[9]==1 and c.axis2>1e-24 then
@@ -3230,6 +3254,11 @@ local function pointPass(contacts,start,last)
     return first,dirty
 end
 
+if IASPalContactKernels then
+    displacePoint=IASPalContactKernels.displacePoint
+    projectPoint=IASPalContactKernels.projectPoint
+    pointPass=IASPalContactKernels.pointPass
+end
 local function solvePoints(ch,states,p,contacts,reset)
     local tick,last=states.tick,#states
     local direct=#states.groups==1
@@ -3592,6 +3621,7 @@ local function integrate(ch,states,poses,overrides,reset,garment)
     if garment then garment.joint(states[last].node,true) end
 end
 
+if IASPalChainKernels then integrate=IASPalChainKernels.integrateContact end
 local function writeOverrides(ch,states,poses,overrides,positionsOnly,published)
     if positionsOnly and states.directSnapshot then return end
     local first=ch.root_swing and 1 or 2
@@ -3804,6 +3834,7 @@ local function validTail(p,items,over,pad)
     end
     return true
 end
+if IASPalContactKernels then validTail=IASPalContactKernels.validTail end
 local function tailParticleGap(a,b,s,r)
     local dx,dy,dz=b[1]-a[1],b[2]-a[2],b[3]-a[3]
     local x,y,z=s[1]-a[1],s[2]-a[2],s[3]-a[3]
@@ -3841,6 +3872,11 @@ local function validTailParticles(items,over,pad)
         end
     end
     return true
+end
+if IASPalTailKernels then
+    validTailParticles=function(items,over,pad)
+        return IASPalTailKernels.validTailParticles(items,over,pad,dynamicEndpoints)
+    end
 end
 -- Only orientations used by offset dynamic shapes are consumed inside the
 -- coupling loop. Publish all bone outputs after the last contact projection.
@@ -3933,6 +3969,9 @@ local function recoverTails(p,poses,over,dt)
     end
 end
 
+if IASPalTailKernels then
+    recoverTails=IASPalTailKernels.bindRecovery(validTail,validTailParticles,publishOffsetFrames,writeOverrides)
+end
 local function tailWeight(p,states,ch,target,dt,reset)
     -- A recently pushed chain can have a large contact offset. Bias its
     -- display seed toward animation before applying all collision constraints.
@@ -4508,6 +4547,10 @@ local function priorSample(g,tick)
     g.prior=samples
     local prior=samples[tick] or {}
     samples[tick]=prior
+    if IASPalComponentKernels then
+        IASPalComponentKernels.priorSample(g.particles,prior,g.display)
+        return prior
+    end
     local particles,display,n=g.particles,g.display,0
     for i=1,#particles do
         local k=particles[i]
@@ -4533,6 +4576,9 @@ local function sameFrames(g,targets,over,entry)
     end
     local prior=entry.prior
     if g.history and g.history==entry.before then prior=nil end
+    if IASPalComponentKernels then
+        return IASPalComponentKernels.sameFrames(g.particles,entry.particles,targets,entry.targets,over,prior,g.display)
+    end
     local particles,other,frames=g.particles,entry.particles,entry.targets
     local display,offset=g.display,0
     for i=1,#particles do
@@ -4568,6 +4614,9 @@ end
 -- Carry the actual Verlet history across a split, not a pointer to another
 -- unit's scratch buffer. Edge axes are rebuilt from the next input sample.
 local function adoptComponent(g,over,entry)
+    if IASPalComponentKernels then
+        return IASPalComponentKernels.adoptComponent(g.particles,entry.particles,g.writable,over,entry.over,g.display)
+    end
     local particles,other,outputs=g.particles,entry.particles,entry.over
     local writable,display=g.writable,g.display
     for i=1,#particles do
@@ -4697,6 +4746,11 @@ local function saveComponent(g,tick)
             slot.particles[i]={node=state.node}
             slot.targets[state.node],slot.over[state.node]={},{}
         end
+    end
+    if IASPalComponentKernels then
+        IASPalComponentKernels.saveComponent(g.particles,record.targets,record.over,slot.particles,slot.targets,slot.over)
+        record.particles,record.targets,record.over=slot.particles,slot.targets,record.over and slot.over
+        return
     end
     for i,state in ipairs(g.particles) do
         local id,k=state.node,slot.particles[i]
@@ -5317,6 +5371,11 @@ local function directDisplay(obj,raw,over,reset,sameSample,dt)
     return over
 end
 
+if IASPalBindDirectHost then
+    directStep,directDisplay=IASPalBindDirectHost(borrowComponents,collider_points,integrate,
+        resolveStripPoints,writeOverrides,prepareGuidedLinks,solveIslands,solveStrips,
+        saveComponent,tailWeight,edgeFrame,fitChain,recoverTails,rememberDynamic)
+end
 -- The integration pass has already followed pose drivers and sampled the
 -- current targets. Only live particle dependencies constrain this pass.
 local function prepareSchedules(p,over)
@@ -5834,10 +5893,14 @@ function M.display(obj,poses,over,reset,sameSample,dt)
         if not reset and p.def.nested then
             -- Keep the attachment used by anchorWorld before older chains
             -- on this display clock adjust it for contact.
-            for n,ch in ipairs(p.order) do
-                if ch.attach then
-                    local src,dst=over[ch.attach],p.chains[n].attachSample
-                    for i=1,7 do dst[i]=src[i] end
+            if IASPalChainKernels then
+                IASPalChainKernels.displaySaveMounts(p,over)
+            else
+                for n,ch in ipairs(p.order) do
+                    if ch.attach then
+                        local src,dst=over[ch.attach],p.chains[n].attachSample
+                        for i=1,7 do dst[i]=src[i] end
+                    end
                 end
             end
         end
@@ -5845,14 +5908,18 @@ function M.display(obj,poses,over,reset,sameSample,dt)
             local n=p.garmentOrder and p.garmentOrder[ordinal] or ordinal
             local ch,states=p.order[n],p.chains[n]
             if ch.attach and not reset and p.def.nested then
-                local src,dst=states.attachSample,over[ch.attach]
-                local delta=frameDelta(states.delta,src,dst)
-                for i=ch.root_swing and 1 or 2,#ch.j do
-                    local shown=over[ch.j[i][1][1]]
-                    if shown[4] then reframe(shown,shown,src,dst,delta)
-                    else
-                        local x,y,z=rotate(delta,shown[1]-src[1],shown[2]-src[2],shown[3]-src[3])
-                        shown[1],shown[2],shown[3]=dst[1]+x,dst[2]+y,dst[3]+z
+                if IASPalChainKernels then
+                    IASPalChainKernels.displayReframe(ch,states,over)
+                else
+                    local src,dst=states.attachSample,over[ch.attach]
+                    local delta=frameDelta(states.delta,src,dst)
+                    for i=ch.root_swing and 1 or 2,#ch.j do
+                        local shown=over[ch.j[i][1][1]]
+                        if shown[4] then reframe(shown,shown,src,dst,delta)
+                        else
+                            local x,y,z=rotate(delta,shown[1]-src[1],shown[2]-src[2],shown[3]-src[3])
+                            shown[1],shown[2],shown[3]=dst[1]+x,dst[2]+y,dst[3]+z
+                        end
                     end
                 end
             end
@@ -5867,36 +5934,40 @@ function M.display(obj,poses,over,reset,sameSample,dt)
                 else target=branchPose(ch,states,poses,over) end
                 local fixed=(not garment or states.stream) and synced and not synced.chains[n].borrowed and synced.chains[n]
                 local tailBias=tailWeight(p,states,ch,target,dt,reset)
-                for i,j in ipairs(ch.j) do
-                    local k=states[i]
-                    remember(k)
-                    local node=j[1][1]
-                    local shown=over[node] or target[node]
-                    local x,y,z=shown[1],shown[2],shown[3]
-                    if i>1 and not reset and k.requestX then
-                        -- Seed the display projection with part of its last correction.
-                        -- Dropping it in one frame makes sliding contacts snap back.
-                        k[1]=x+(k[1]-k.requestX)/3
-                        k[2]=y+(k[2]-k.requestY)/3
-                        k[3]=z+(k[3]-k.requestZ)/3
-                    else
-                        k[1],k[2],k[3]=x,y,z
-                    end
-                    if tailBias>0 and i>1 then
-                        local goal=target[node]
-                        local weight=tailBias*(i-1)
-                        -- The final two-link solve also restores the tip.
-                        if i==#ch.j then weight=weight*.5 end
-                        k[1]=k[1]+(goal[1]-k[1])*weight
-                        k[2]=k[2]+(goal[2]-k[2])*weight
-                        k[3]=k[3]+(goal[3]-k[3])*weight
-                    end
-                    k.requestX,k.requestY,k.requestZ=x,y,z
-                    if i>1 and not reset then
-                        -- Share only read-only animated edge geometry when both
-                        -- clocks sampled the exact same pose this update.
-                        k.animation=not ch.attach and fixed and fixed[i]
-                        if not k.animation then edgeFrame(k,j,target[ch.j[i-1][1][1]],target[node]) end
+                if IASPalChainKernels then
+                    IASPalChainKernels.displaySeed(ch,states,target,over,fixed,reset,tailBias)
+                else
+                    for i,j in ipairs(ch.j) do
+                        local k=states[i]
+                        remember(k)
+                        local node=j[1][1]
+                        local shown=over[node] or target[node]
+                        local x,y,z=shown[1],shown[2],shown[3]
+                        if i>1 and not reset and k.requestX then
+                            -- Seed the display projection with part of its last correction.
+                            -- Dropping it in one frame makes sliding contacts snap back.
+                            k[1]=x+(k[1]-k.requestX)/3
+                            k[2]=y+(k[2]-k.requestY)/3
+                            k[3]=z+(k[3]-k.requestZ)/3
+                        else
+                            k[1],k[2],k[3]=x,y,z
+                        end
+                        if tailBias>0 and i>1 then
+                            local goal=target[node]
+                            local weight=tailBias*(i-1)
+                            -- The final two-link solve also restores the tip.
+                            if i==#ch.j then weight=weight*.5 end
+                            k[1]=k[1]+(goal[1]-k[1])*weight
+                            k[2]=k[2]+(goal[2]-k[2])*weight
+                            k[3]=k[3]+(goal[3]-k[3])*weight
+                        end
+                        k.requestX,k.requestY,k.requestZ=x,y,z
+                        if i>1 and not reset then
+                            -- Share only read-only animated edge geometry when both
+                            -- clocks sampled the exact same pose this update.
+                            k.animation=not ch.attach and fixed and fixed[i]
+                            if not k.animation then edgeFrame(k,j,target[ch.j[i-1][1][1]],target[node]) end
+                        end
                     end
                 end
                 -- The reset sample is the simulation's just-solved world pose.
@@ -6015,10 +6086,17 @@ local function garmentCurve(points,x,kind,tangents)
         a[3]+eased*(b[3]-a[3])+left*m[2]+right*n[2],
         a[4]+eased*(b[4]-a[4])+left*m[3]+right*n[3]
 end
+local garmentKernels=IASPalGarmentKernels
 local function driverAngles(s,input)
     local driver=s.drivers[input]
     if driver.frame~=s.frame then
         local q=s.rotations
+        if garmentKernels then
+            driver.neutral=driver.neutral or inv(input[3])
+            driver.angles=garmentKernels.driverAngles(q[input[1]],q[input[2]],driver.neutral,driver.angles,1)
+            driver.frame=s.frame
+            return driver.angles
+        end
         local relative=driver.relative or {}
         driver.relative=relative
         local parent=q[input[2]]
@@ -6074,7 +6152,17 @@ local function mappedRotation(r,first,second,interpolate,firstAxis,out)
 end
 
 local function ruleRotation(s,r)
-    return mappedRotation(r,driverAngles(s,r.inputs[1]),r.inputs[2] and driverAngles(s,r.inputs[2]),s.interpolate,nil,s.ruleScratch)
+    local first,second=driverAngles(s,r.inputs[1]),r.inputs[2] and driverAngles(s,r.inputs[2])
+    if garmentKernels then
+        s.nativeRules=s.nativeRules or {}
+        local apply=s.nativeRules[r]
+        if not apply then
+            apply=garmentKernels.bindRule(r,s.interpolate==garmentCurve)
+            s.nativeRules[r]=apply
+        end
+        return apply(first,second,s.ruleScratch)
+    end
+    return mappedRotation(r,first,second,s.interpolate,nil,s.ruleScratch)
 end
 local function compose(out,parent,p,q)
     return transform(out,parent[1],parent[2],parent[3],parent[4],parent[5],parent[6],parent[7],
@@ -6276,6 +6364,7 @@ local function sample(s,scope)
     if warm then s.warmSlot=warm<5 and warm+1 or nil end
     return poses
 end
+if IASPalBindSampleKernel then sample=IASPalBindSampleKernel(sharedSources,ruleRotation) end
 local function blendPose(out,a,b,t)
     out[1],out[2],out[3]=a[1]+t*(b[1]-a[1]),a[2]+t*(b[2]-a[2]),a[3]+t*(b[3]-a[3])
     if not b[4] then out[4]=nil;return out end
@@ -6303,6 +6392,10 @@ local function interpolateInput(groups,a,b,t,out)
         end
     end
     return out
+end
+if IASPalInterpolationKernels then
+    blendPose=IASPalInterpolationKernels.blendPose
+    interpolateInput=IASPalInterpolationKernels.interpolateInput
 end
 local function writePose(s,poses,over,anchorParents,group)
     local resolved=s.written
@@ -6372,6 +6465,7 @@ local function writePose(s,poses,over,anchorParents,group)
 
     if writes then group.published=group.history end
 end
+if IASPalWritePose then writePose=IASPalWritePose end
 -- Hold display samples in the chain root frame. The character can translate
 -- or turn between solver ticks while the two shape samples stay comparable.
 local function anchorGroups(chains)
@@ -6474,6 +6568,9 @@ local function anchorWorld(s,pose,prior,current,phase)
     end
     return out
 end
+if IASPalAnchorKernels then
+    anchorLocal,anchorWorld=IASPalAnchorKernels.anchorLocal,IASPalAnchorKernels.anchorWorld
+end
 local function newPoseState(w,u,id,def,step,route)
     -- An attachment may require a separate interpolation frame but its
     -- animated root need only be checked once for a teleport.
@@ -6535,6 +6632,7 @@ local function stepViews(s,dt,scope)
     inputs.capture=nil
 end
 
+if IASPalHostKernels then stepViews=IASPalHostKernels.views end
 -- V2 only. Rules read world rotations from this solver tick. Physical targets
 -- change the animated spring reference before length, angle and contact projection.
 local function garmentProgram(s)
@@ -6574,10 +6672,14 @@ local function garmentProgram(s)
             b[1],b[2],b[3],b[4]=ref[4],ref[5],ref[6],ref[7]
             -- A pair owns one angle buffer. Consumers track its revision,
             -- since several rules can read it between two input changes.
-            local q=pair.rotation
-            q[1],q[2],q[3],q[4]=-b[1],-b[2],-b[3],b[4]
-            qmul(q,a,q)
-            pair.value=angles(qmul(pair.neutralInv,q,q),pair.value)
+            if garmentKernels then
+                pair.value=garmentKernels.driverAngles(src,ref,pair.neutralInv,pair.value,4)
+            else
+                local q=pair.rotation
+                q[1],q[2],q[3],q[4]=-b[1],-b[2],-b[3],b[4]
+                qmul(q,a,q)
+                pair.value=angles(qmul(pair.neutralInv,q,q),pair.value)
+            end
             pair.revision=pair.revision+1
         end
         return pair.value
@@ -6596,7 +6698,12 @@ local function garmentProgram(s)
             local first,second=relative(cache[1]),cache[2] and relative(cache[2])
             local a,b=cache[1].revision,cache[2] and cache[2].revision
             if a~=cache.first or b~=cache.second then
-                cache.rotation=mappedRotation(cache.rule,first,second,garmentCurve,cache.firstAxis,cache.rotation)
+                if garmentKernels then
+                    cache.nativeRule=cache.nativeRule or garmentKernels.bindRule(cache.rule,true,cache.firstAxis)
+                    cache.rotation=cache.nativeRule(first,second,cache.rotation)
+                else
+                    cache.rotation=mappedRotation(cache.rule,first,second,garmentCurve,cache.firstAxis,cache.rotation)
+                end
                 cache.first,cache.second=a,b
                 if not bone[7] then qmul(q,cache.rotation,cache.localRotation) end
             end
@@ -6946,13 +7053,18 @@ end
 -- fraction of a *step count*, never simulation time: the substep ratios
 -- below already cover the entire interval, including a fractional tick.
 local function stepLive(s,pose,dt,fixed)
-    local ticks=dt/fixed
-    local budget=s.liveRemainder+ticks
-    local steps=math.max(1,math.floor(budget+1e-7))
+    local steps,ratio
+    if IASPalClockKernels then
+        steps,s.liveRemainder,ratio=IASPalClockKernels.live(s.liveRemainder,dt,fixed)
+    else
+        local ticks=dt/fixed
+        local budget=s.liveRemainder+ticks
+        steps=math.max(1,math.floor(budget+1e-7))
+        s.liveRemainder=math.max(0,budget-steps)
+        ratio=math.max(.001,ticks/steps)
+        if math.abs(ratio-1)<1e-7 then ratio=nil end
+    end
     s.ticks=steps
-    s.liveRemainder=math.max(0,budget-steps)
-    local ratio=math.max(.001,ticks/steps)
-    if math.abs(ratio-1)<1e-7 then ratio=nil end
     if ratio~=s.sim.ratio then
         s.sim.ratio=ratio
         for _,states in ipairs(s.sim.profiles[1].chains) do states.timeRatio=ratio end
@@ -6972,6 +7084,11 @@ local function stepLive(s,pose,dt,fixed)
     s.previous=pose
     writeDisplay(s,pose,solved)
 end
+local nativeContactStep=IASPalBindContactClock and IASPalBindContactClock({
+    reserve=reserveSubsteps,interpolate=interpolateInput,write=writeDisplay,
+    tick=Solver.componentTick,step=Solver.step,display=Solver.display,follow=Solver.followView,
+    localize=anchorLocal,world=anchorWorld,
+})
 local function step(s,dt,scope)
     local pose=sample(s,scope)
     s.frameSample=pose
@@ -6988,6 +7105,7 @@ local function step(s,dt,scope)
             if (a[1]-b[1])^2+(a[2]-b[2])^2+(a[3]-b[3])^2>9 then reset=true;break end
         end
     end
+    if not reset and nativeContactStep then return nativeContactStep(s,dt,scope,pose,prev,fixed) end
     local aligned=not reset and scope and scope.components and s.def.links
         and dt==fixed and s.acc==0 and s.lastFixed==prev and s.garment and s.garment.allStream
     if aligned and Solver.followView(s,pose,scope) then
@@ -7030,24 +7148,29 @@ local function step(s,dt,scope)
         writeDisplay(s,pose,Solver.display(s.display,pose,solved,true,s.sim))
         return
     else
-        local carry=s.acc;local time=carry+dt
-        local steps=math.max(0,math.floor(time/fixed+1e-7))
-        local nearTick=math.abs(dt-fixed)<=fixed*.125
-        -- At a near-native render rate, borrow a nearly due first tick instead
-        -- of bunching two on the next frame. Account for it in the signed
-        -- remainder. Only this first tick can forecast the missing fraction
-        -- of the animation interval; the display sweep always uses live poses.
-        local borrow=steps==0 and not s.clockGuard.fixed and nearTick and s.nearTick and time>=fixed*.875
-        if borrow then steps=1 end
-        s.nearTick=nearTick
-        s.acc=time-steps*fixed
+        local carry=s.acc
+        local steps,firstFraction,borrow
+        if IASPalClockKernels then
+            steps,s.acc,s.nearTick,firstFraction=IASPalClockKernels.contact(
+                carry,dt,fixed,s.clockGuard.fixed,s.nearTick)
+        else
+            local time=carry+dt
+            steps=math.max(0,math.floor(time/fixed+1e-7))
+            local nearTick=math.abs(dt-fixed)<=fixed*.125
+            -- Borrow one nearly due tick at a near-native render rate.
+            -- The signed remainder accounts for the time borrowed.
+            borrow=steps==0 and not s.clockGuard.fixed and nearTick and s.nearTick and time>=fixed*.875
+            if borrow then steps=1 end
+            s.nearTick=nearTick
+            s.acc=time-steps*fixed
+        end
         -- Reserve the final projection for the actual displayed sample.
         -- Complete earlier catch-up ticks before advancing their history.
         s.display.profiles[1].frameRounds=steps>0 and 1 or 2
         s.ticks=steps
         for j=1,steps do
-            local fraction=(fixed*j-carry)/dt
-            if not borrow then fraction=math.min(1,fraction) end
+            local fraction=j==1 and firstFraction or (fixed*j-carry)/dt
+            if not borrow and not (j==1 and firstFraction) then fraction=math.min(1,fraction) end
             local input=pose
             if fraction~=1 then
                 if not s.subA then reserveSubsteps(s,pose) end
@@ -7529,6 +7652,7 @@ local function linkProjection(link,poses,gain)
 end
 
 -- Unit tangent and width axes without temporary vector tables.
+linkProjection=IASPalLinkProjection or linkProjection
 local function axis(x,y,z,fx,fy,fz)
     local length=sqrt(x*x+y*y+z*z)
     if length>1e-7 then
@@ -7672,6 +7796,7 @@ local function stripFrames(p,poses,over,publish,selection)
     return true
 end
 
+if IASPalStripFrameKernels then stripFrames=IASPalStripFrameKernels.stripFrames end
 -- A dependency joins the entire connected component, including every
 -- possible capsule target, even on a tick when the broad phase is empty.
 -- Sharing a read-only animation root or a static collider is harmless.
@@ -8052,6 +8177,7 @@ local function projectBar(bar,frame,second,twisted)
     return residual
 end
 
+projectBar=IASPalProjectBar or projectBar
 local function projectGroups(p,poses)
     local residual=0
     if p.links then
@@ -8209,6 +8335,7 @@ local function integrate(ch,states,cols,poses,overrides,reset,project,defer)
     end
     if not defer then publishChain(ch,states,poses,overrides) end
 end
+if IASPalChainKernels then integrate=IASPalChainKernels.integrateOrdinary end
 local function sameInputs(ch,poses,cols,entry)
     if #ch.shareInputs~=#entry.inputs then return false end
     for i,node in ipairs(ch.shareInputs) do
@@ -8710,6 +8837,7 @@ local function localStripPlan(p)
         end
         states.chain=ch
         states.linked=rows.linked
+        if IASPalBindStripKernel then states.nativeStep=IASPalBindStripKernel(states) end
         if rows.linked then plan.linked[#plan.linked+1]=states end
     end
     if count~=#def.localBones then return end
@@ -8794,6 +8922,7 @@ local function fitCone(x,y,z,px,py,pz,dx,dy,dz,length,j)
     return px+ax*length,py+ay*length,pz+az*length
 end
 
+if IASPalStripFrameKernels then fitCone=IASPalStripFrameKernels.fitCone end
 -- Keep the finite bounds adjacent to the primitive in the hot point loop.
 -- Planes and enclosing volumes always participate, in authored order.
 local function pointBounds(c,r)
@@ -8855,6 +8984,7 @@ end
 -- Positions and history belong to different root frames. Transform the
 -- previous two samples into today's frame before applying Verlet damping.
 -- The bend target follows the old parent relative to the old root.
+if IASPalBindStaticContacts then staticPoints=IASPalBindStaticContacts(staticPoints) end
 local function cacheRotation(q)
     local x,y,z,w=q[4],q[5],q[6],q[7]
     q[8],q[9],q[10]=1-2*(y*y+z*z),2*(x*y-w*z),2*(x*z+w*y)
@@ -8966,6 +9096,7 @@ local function fitStrip(states,plan,budget)
     end
 end
 
+if IASPalChainKernels then fitStrip=IASPalChainKernels.bindFitStrip(staticPoints) end
 local function freshLocal(p,plan,base,current)
     for i=1,7 do plan.old[i],plan.older[i]=base[i],base[i] end
     for _,states in ipairs(p.chains) do
@@ -9019,7 +9150,8 @@ function M.localStep(p,plan,poses,output)
     end
     for i=1,#p.chains do
         local states=p.chains[i]
-        simulateLocal(states,plan,not states.linked and output)
+        if states.nativeStep then states.nativeStep(plan,not states.linked and output)
+        else simulateLocal(states,plan,not states.linked and output) end
     end
     local links=p.links
     -- Alternating the order limits bias at a shared middle strand.
@@ -9678,6 +9810,10 @@ local function fitWorld(rows,poses,over,project)
     if rows.publish and not emit then publishChain(ch,states,poses,over) end
 end
 
+if IASPalChainKernels then
+    predictLeaf,fitSwing,fitWorld=IASPalChainKernels.bindWorldFitters(staticPoints)
+end
+
 local function correctWorld(rows,g,poses,over)
     if rows.independent then
         fitSwing(rows,poses,false)
@@ -10131,10 +10267,17 @@ local function garmentCurve(points,x,kind,tangents)
         a[3]+eased*(b[3]-a[3])+left*m[2]+right*n[2],
         a[4]+eased*(b[4]-a[4])+left*m[3]+right*n[3]
 end
+local garmentKernels=IASPalGarmentKernels
 local function driverAngles(s,input)
     local driver=s.drivers[input]
     if driver.frame~=s.frame then
         local q=s.rotations
+        if garmentKernels then
+            driver.neutral=driver.neutral or inv(input[3])
+            driver.angles=garmentKernels.driverAngles(q[input[1]],q[input[2]],driver.neutral,driver.angles,1)
+            driver.frame=s.frame
+            return driver.angles
+        end
         local relative=driver.relative or {}
         driver.relative=relative
         local parent=q[input[2]]
@@ -10190,7 +10333,17 @@ local function mappedRotation(r,first,second,interpolate,firstAxis,out)
 end
 
 local function ruleRotation(s,r)
-    return mappedRotation(r,driverAngles(s,r.inputs[1]),r.inputs[2] and driverAngles(s,r.inputs[2]),s.interpolate,nil,s.ruleScratch)
+    local first,second=driverAngles(s,r.inputs[1]),r.inputs[2] and driverAngles(s,r.inputs[2])
+    if garmentKernels then
+        s.nativeRules=s.nativeRules or {}
+        local apply=s.nativeRules[r]
+        if not apply then
+            apply=garmentKernels.bindRule(r,s.interpolate==garmentCurve)
+            s.nativeRules[r]=apply
+        end
+        return apply(first,second,s.ruleScratch)
+    end
+    return mappedRotation(r,first,second,s.interpolate,nil,s.ruleScratch)
 end
 local function compose(out,parent,p,q)
     return transform(out,parent[1],parent[2],parent[3],parent[4],parent[5],parent[6],parent[7],
@@ -10392,6 +10545,7 @@ local function sample(s,scope)
     if warm then s.warmSlot=warm<5 and warm+1 or nil end
     return poses
 end
+if IASPalBindSampleKernel then sample=IASPalBindSampleKernel(sharedSources,ruleRotation) end
 local function blendPose(out,a,b,t)
     out[1],out[2],out[3]=a[1]+t*(b[1]-a[1]),a[2]+t*(b[2]-a[2]),a[3]+t*(b[3]-a[3])
     if not b[4] then out[4]=nil;return out end
@@ -10419,6 +10573,10 @@ local function interpolateInput(groups,a,b,t,out)
         end
     end
     return out
+end
+if IASPalInterpolationKernels then
+    blendPose=IASPalInterpolationKernels.blendPose
+    interpolateInput=IASPalInterpolationKernels.interpolateInput
 end
 local function writePose(s,poses,over,anchorParents,group)
     local resolved=s.written
@@ -10488,6 +10646,7 @@ local function writePose(s,poses,over,anchorParents,group)
 
     if writes then group.published=group.history end
 end
+if IASPalWritePose then writePose=IASPalWritePose end
 -- Hold display samples in the chain root frame. The character can translate
 -- or turn between solver ticks while the two shape samples stay comparable.
 local function anchorGroups(chains)
@@ -10590,6 +10749,9 @@ local function anchorWorld(s,pose,prior,current,phase)
     end
     return out
 end
+if IASPalAnchorKernels then
+    anchorLocal,anchorWorld=IASPalAnchorKernels.anchorLocal,IASPalAnchorKernels.anchorWorld
+end
 local function newPoseState(w,u,id,def,step,route)
     -- An attachment may require a separate interpolation frame but its
     -- animated root need only be checked once for a teleport.
@@ -10651,6 +10813,7 @@ local function stepViews(s,dt,scope)
     inputs.capture=nil
 end
 
+if IASPalHostKernels then stepViews=IASPalHostKernels.views end
 local function tickBucket(scope,index)
     if scope then
         local bucket=scope[index]
@@ -10852,11 +11015,16 @@ local function step(s,dt,scope)
         end
     else
         local carry=s.acc
-        local steps=math.floor((carry+dt)/fixed+1e-7)
-        s.acc=math.max(0,carry+dt-steps*fixed)
+        local steps,firstFraction
+        if IASPalClockKernels then
+            steps,s.acc,firstFraction=IASPalClockKernels.ordinary(carry,dt,fixed)
+        else
+            steps=math.floor((carry+dt)/fixed+1e-7)
+            s.acc=math.max(0,carry+dt-steps*fixed)
+        end
         s.ticks=steps
         for j=1,steps do
-            local fraction=math.min(1,(fixed*j-carry)/dt)
+            local fraction=j==1 and firstFraction or math.min(1,(fixed*j-carry)/dt)
             local input=pose
             if fraction~=1 then
                 if not s.subA then reserveSubsteps(s,pose) end
@@ -10949,6 +11117,10 @@ local function step(s,dt,scope)
         end
         writePose(s,pose,anchorWorld(s,pose,s.prior,s.current,phase),parents)
     end
+end
+if IASPalHostKernels then
+    step=IASPalHostKernels.bindOrdinary(sample,localizeSamples,writePose,reserveSubsteps,interpolateInput,
+        anchorLocal,anchorWorld,blendPose,Solver,bindRelativeBranches,bindLocalSamples)
 end
 local function v2Route(u,def)
     local getParent=U.scene_graph_parent
@@ -11065,6 +11237,8 @@ local function stepSplit(s,dt,scope)
     s.contact.step(s.contact,dt,scope)
 end
 
+if IASPalHostKernels then stepSplit=IASPalHostKernels.split end
+
 local bindContacts
 local function bind(w,u,id,def)
     local route,selectRoute
@@ -11142,6 +11316,8 @@ function Solver.bindProfile(def,input,names,id,parents,version)
     local root=bind(nil,u,id,def)
     local leaves={}
     collect(root,leaves)
-    return {root=root,u=u,def=def,leaves=leaves,step=advance,written={},resets=0,ticks=0}
+    local state={root=root,u=u,def=def,leaves=leaves,step=advance,written={},resets=0,ticks=0}
+    if IASPalBindHost then state.step=IASPalBindHost(state) end
+    return state
 end
 return Solver

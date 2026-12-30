@@ -84,7 +84,7 @@ class StockConversion(unittest.TestCase):
         self.assertFalse(listing['plan']['physics'])
         self.assertFalse(any(b.get('supplied') for b in listing['model']['bindings'].values()))
         dest = self.root/'converted.zip'
-        result = self.cli('--body','EX-16-slim','-o',dest)
+        result = self.cli('--body','EX-16-slim','--game-runtime','lua','-o',dest)
         self.assertEqual(result['head'],'EX-16')
         self.assertEqual(result['rig'],'stock')
         self.assertEqual(result['render_components'],2)

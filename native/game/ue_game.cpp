@@ -49,13 +49,46 @@ Object* UnrealGame::try_object(Object* caller, std::wstring_view function) {
     return engine_.has_function(caller, function) ? engine_.call<Object*>(caller, function) : nullptr;
 }
 
+Object* UnrealGame::cached_object(WeakObject& weak, std::wstring_view path) {
+    if (auto* cached = weak.get()) return cached;
+    auto* found = engine_.find(path);
+    if (engine_.valid(found)) weak = engine_.weak(found);
+    return found;
+}
+
+void UnrealGame::remember_rider(Object* human) {
+    if (human && rider_.get() == human) return;
+    rider_ = engine_.weak(human);
+    riderComponent_ = {};
+    nextRiderScan_ = 0;
+}
+
+bool UnrealGame::is_riding(Object* human, double now) {
+    auto* component = riderComponent_.get();
+    if (!component && now >= nextRiderScan_) {
+        // The rider component can appear after the character starts loading.
+        // Retry an absent/destroyed component without scanning every frame.
+        nextRiderScan_ = now + .25;
+        if (auto* cls = cached_object(riderClass_, L"/Script/Pal.PalRiderComponent")) {
+            component = engine_.call<Object*>(human, L"GetComponentByClass", [&](Engine::Args& args) {
+                args.set(L"ComponentClass", cls);
+            });
+            if (engine_.has_function(component, L"IsRiding"))
+                riderComponent_ = engine_.weak(component);
+            else
+                component = nullptr;
+        }
+    }
+    return component && engine_.call<bool>(component, L"IsRiding");
+}
+
 Object* UnrealGame::controller() {
     auto* cached = controller_.get();
     if (engine_.valid(cached)) return cached;
     for (auto* candidate : engine_.find_all(L"PlayerController")) {
         if (engine_.valid(candidate) && engine_.call<bool>(candidate, L"IsLocalPlayerController")) {
             controller_ = engine_.weak(candidate);
-            rider_ = {};
+            remember_rider(nullptr);
             return candidate;
         }
     }
@@ -67,30 +100,34 @@ PlayerFrame UnrealGame::player() {
     if (!engine_.valid(pc)) return {};
     auto* controlled = engine_.get<Object*>(pc, L"Pawn");
     auto* human = controlled;
+    auto* humanClass = cached_object(playerClass_, playerClass);
+    const bool controlledValid = engine_.valid(controlled);
     bool mounted = false;
-    if (engine_.is_a(controlled, playerClass)) {
-        rider_ = engine_.weak(controlled);
-    } else if (engine_.is_a(controlled, palClass)) {
-        human = try_object(pc, L"GetDefaultPlayerCharacter");
-        if (!engine_.is_a(human, playerClass)) human = try_object(pc, L"GetRiderCharacter");
-        if (!engine_.is_a(human, playerClass)) human = rider_.get();
-        if (engine_.is_a(human, playerClass)) rider_ = engine_.weak(human);
-        mounted = true;
-    } else if (!engine_.valid(controlled)) {
-        human = rider_.get();
+    if (!controlledValid || !engine_.is_a(controlled, humanClass)) {
+        if (!controlledValid) {
+            human = rider_.get();
+        } else if (engine_.is_a(controlled, cached_object(palClass_, palClass))) {
+            human = try_object(pc, L"GetDefaultPlayerCharacter");
+            if (!engine_.is_a(human, humanClass)) human = try_object(pc, L"GetRiderCharacter");
+            if (!engine_.is_a(human, humanClass)) human = rider_.get();
+        }
+        if (!engine_.is_a(human, humanClass)) return {};
         mounted = true;
     }
-
-    if (!engine_.is_a(human, playerClass)) return {};
+    remember_rider(human);
     auto* source = try_object(human, L"GetMainMesh");
     if (!engine_.valid(source)) return {};
     const Handle id = remember(human);
-    const double now = engine_.call<double>(engine_.find(gameplayStatics), L"GetTimeSeconds", [&](Engine::Args& args) {
+    auto* clock = cached_object(gameplayStatics_, gameplayStatics);
+    const double now = engine_.call<double>(clock, L"GetTimeSeconds", [&](Engine::Args& args) {
         args.set(L"WorldContextObject", human);
     });
-    if (id != lastPlayer_ || now < lastPlayerTime_) detachedTime_ = now;
-    if (engine_.valid(controlled)) detachedTime_ = now;
-    if (!engine_.valid(controlled) && now - detachedTime_ > 1.0) return {};
+    if (id != lastPlayer_ || now < lastPlayerTime_) {
+        detachedTime_ = now;
+        nextRiderScan_ = now;
+    }
+    if (controlledValid) detachedTime_ = now;
+    if (!controlledValid && now - detachedTime_ > 1.0) return {};
     const auto sourceId = remember(source);
     if (id != lastPlayer_ || sourceId != lastSource_ || now < lastPlayerTime_) {
         const auto name = engine_.full_name(human);
@@ -100,15 +137,7 @@ PlayerFrame UnrealGame::player() {
     }
     lastPlayerTime_ = now;
 
-    if (!mounted) {
-        auto* riderClass = engine_.find(L"/Script/Pal.PalRiderComponent");
-        if (riderClass) {
-            auto* component = engine_.call<Object*>(human, L"GetComponentByClass", [&](Engine::Args& args) {
-                args.set(L"ComponentClass", riderClass);
-            });
-            mounted = engine_.has_function(component, L"IsRiding") && engine_.call<bool>(component, L"IsRiding");
-        }
-    }
+    if (!mounted) mounted = is_riding(human, now);
 
     const auto movement = engine_.get<Object*>(human, L"CharacterMovement");
     const bool grounded = engine_.valid(movement) && engine_.call<bool>(movement, L"IsMovingOnGround");

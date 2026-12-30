@@ -340,11 +340,13 @@ def publish(staged, dest, force):
 
 
 def select_runtime(args):
-    if getattr(args, 'game_runtime', 'lua') != 'native':
+    mode = getattr(args, 'game_runtime', None)
+    if mode == 'lua' or (args.solver and mode is None):
         return None
     check(not args.solver, '--solver 仅适用于 Lua 游戏运行时')
     dll = native_runtime()
-    check(dll is not None, '缺少 IASPalNative.dll，请先构建原生游戏运行时')
+    if mode == 'native':
+        check(dll is not None, '缺少 IASPalNative.dll，请先构建原生游戏运行时')
     return dll
 
 
@@ -356,8 +358,8 @@ def write_runtime(manager, skin_root, meta, args, dll):
         dlls = manager/'dlls'
         dlls.mkdir()
         shutil.copyfile(dll, dlls/'main.dll')
-        license = RUNTIME / 'LICENSE-nlohmann-json.txt'
-        shutil.copyfile(license, manager / license.name)
+        for name in ('LICENSE-nlohmann-json.txt', 'LICENSE-Lua.txt'):
+            shutil.copyfile(RUNTIME / name, manager / name)
         descriptor = json.dumps(dict(meta, schema=1), ensure_ascii=False,
                                 allow_nan=False, separators=(',', ':'))
         (skin_root/'avatar.json').write_text(descriptor+'\n', encoding='utf-8', newline='\n')
@@ -507,8 +509,7 @@ def build(args,work,prepared=None):
     if dry:
         return report
     if dll is not None and meta['profiles']:
-        warnings.append('原生预览会在游戏日志中列出无法运行的附加骨物理配置。'
-                        '这类部件仍显示外观，完整物理可用 Lua 模式导出。')
+        warnings.append('若附加骨物理未能绑定，可在游戏的 UE4SS.log 中查看原因。')
     meta.update(skin=dict(id=m['model'].get('id',directory),name=m['model']['name'],
                           author=m.get('author',''),body=body,head=head),
                 chosen=chosen,options=domains,gripData=m.get('authorGrips'),
@@ -617,7 +618,7 @@ def main(argv=None):
     parser.add_argument('--selected-only',action='store_true',default=None,help='只导出当前部件，不带可切换差分')
     parser.add_argument('--solver',type=Path,help='指定适配的本地 IAS 物理源码 ZIP')
     parser.add_argument('--game-runtime', choices=('native','lua'),
-                        help='游戏运行时：lua（默认）或实验性的 native（需另行构建 C++ 模块）')
+                        help='发行版默认使用 native。lua 用于兼容，源码缺少原生模块时自动使用 lua。')
     parser.add_argument('--force',action='store_true',help='允许替换已存在的输出 ZIP')
     parser.add_argument('--json',action='store_true',help='标准输出只写一个 JSON 对象，--list 时包含诊断与 template')
     argv = sys.argv[1:] if argv is None else argv

@@ -35,12 +35,17 @@ private:
     Object* require(Handle handle);
     Object* controller();
     Object* try_object(Object* caller, std::wstring_view function);
+    Object* cached_object(WeakObject& weak, std::wstring_view path);
+    void remember_rider(Object* human);
+    bool is_riding(Object* human, double now);
     void apply_material(Object* component, const MaterialPlan& material);
     Object* load_cached(const std::string& path);
 
     Engine& engine_;
     Logger logger_;
-    WeakObject controller_, rider_;
+    WeakObject controller_, rider_, riderComponent_;
+    WeakObject playerClass_, palClass_, riderClass_, gameplayStatics_;
+    double nextRiderScan_{};
     Handle nextHandle_{1};
     std::map<Handle, WeakObject> objects_;
     std::unordered_map<Object*, Handle> reverse_;
