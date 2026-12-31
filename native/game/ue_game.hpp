@@ -28,6 +28,7 @@ public:
     void visibility(Handle mesh, bool visible) override;
     void verify_palette(Handle mesh, std::size_t count) override;
     void write(Handle mesh, std::size_t localBone, const Transform& transform) override;
+    void face_frame(Handle mesh, const Quat& rotation) override;
     void log(std::string_view message) override;
 
 private:
@@ -38,7 +39,7 @@ private:
     Object* cached_object(WeakObject& weak, std::wstring_view path);
     void remember_rider(Object* human);
     bool is_riding(Object* human, double now);
-    void apply_material(Object* component, const MaterialPlan& material);
+    void apply_material(Handle handle, Object* component, const MaterialPlan& material);
     Object* load_cached(const std::string& path);
 
     Engine& engine_;
@@ -50,6 +51,11 @@ private:
     std::map<Handle, WeakObject> objects_;
     std::unordered_map<Object*, Handle> reverse_;
     std::unordered_map<std::string, Object*> assets_;
+    struct FaceMaterials {
+        std::vector<WeakObject> instances;
+        std::optional<Quat> last;
+    };
+    std::unordered_map<Handle, FaceMaterials> faces_;
     std::map<std::size_t, Name> poseBoneNames_;
     std::unordered_map<std::string, Name> sourceBoneNames_;
     Handle lastPlayer_{};

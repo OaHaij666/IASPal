@@ -6,29 +6,15 @@ import struct
 
 import numpy as np
 
-from ias_read import check, literal, lod_meshes, material, num, offsets, read, uid
+from ias_read import check, literal, lod_meshes, material, num, offsets, read, resource_hash, uid
 from shader_policy import CustomShaderError, require_stock
+import render_materials
 import shader_layouts
 
 CONTROLS = ('glitch_amount', 'glitch_speed', 'glitch_gridsize', 'glitch_color_power',
             'glitch_center_offset', 'self_light', 'hd2cl_morph_weight7',
             'hd2cl_morph_weight8', 'hd2cl_morph_weight9')
 AXIS = np.array([-1., 1., 1.])
-
-
-def resource_hash(path):
-    """Stingray resource ID (MurmurHash64A, seed zero)."""
-    data = path.encode()
-    mask, mul = (1 << 64)-1, 0xc6a4a7935bd1e995
-    h = len(data)*mul & mask
-    for at in range(0, len(data), 8):
-        word = int.from_bytes(data[at:at+8], 'little')
-        if at+8 <= len(data):
-            word = word*mul & mask
-            word = (word ^ (word >> 47))*mul & mask
-        h = (h ^ word)*mul & mask
-    h = (h ^ (h >> 47))*mul & mask
-    return h ^ (h >> 47)
 
 
 def layout(formats, stride):
@@ -40,6 +26,11 @@ def layout(formats, stride):
     return capacity if formats == expected else None
 
 
+def packed_layout(formats,stride):
+    return stride==104 and formats=={(5,0):4, (0,0):2, (1,0):30, (7,0):35, (6,0):28,
+                                      (4,0):3, (4,1):3, (4,2):3, (4,3):1, (4,4):1, (4,5):1}
+
+
 def native_draws(data):
     streams = offsets(data, num(data,92))
     for p,draws in lod_meshes(data):
@@ -47,7 +38,10 @@ def native_draws(data):
         check(num(data,at+328)<=16,'IAS 形态顶点字段过多')
         fields = [read(data,at+8+20*i,'III') for i in range(num(data,at+328))]
         formats = {(kind,ch):fmt for kind,fmt,ch in fields}
-        size = layout(formats,num(data,at+356)) if len(fields)==len(formats) else None
+        stride = num(data,at+356)
+        size = layout(formats,stride) if len(fields)==len(formats) else None
+        if len(fields)==len(formats) and packed_layout(formats,stride):
+            size = 'packed'
         for mid,*_ in draws:
             yield mid,size
 
@@ -63,44 +57,97 @@ def validate_channel(c):
 
 
 class ShaderScan:
-    """Inspect every layer. Defer only a plausible native-v3 private root.
-
-    An exception is tied to one exact mounted record, never a material ID
-    allowlist. The shader is discarded after matching the original instance.
-    """
+    """Check each layer for a stock, supported render, or native morph layout."""
     def __init__(self):
         self.pending = []
+        self.render_materials = []
 
     def inspect(self, patch, kind, key, record, source='人物包'):
         try:
             require_stock(patch,kind,key,record,source=source)
         except CustomShaderError as error:
             if (kind!='material' or len(record.data)<136 or record.length<4 or
-                    read(record.data,24,'Q')[0] or num(record.data,104)<6):
+                    read(record.data,24,'Q')[0]):
                 raise
-            # Check Ultra signatures even on a candidate with no parent.
             require_stock(patch,kind,key,replace(record,length=0),source=source)
+            render = render_materials.identify(record)
+            if render:
+                self.render_materials.append((key,record,render))
+                return
+            if num(record.data,104)<6:
+                raise
             self.pending.append((key,record,error))
 
-    def resolve(self, resources, models):
-        if not self.pending:
+    def resolve(self, resources, models, notices=None):
+        for key,record,render in self.render_materials:
+            if resources.get(('material',key)) is record:
+                resources['material',key] = replace(record,render=render)
+        model = models[0] if len(models)==1 else None
+        morph = model['model'].get('morph') if model is not None else None
+        render_morph = isinstance(morph,dict) and morph.get('backend')=='native_vertex_morph_v1' and self.render_materials
+        if not self.pending and not render_morph:
             return
         try:
-            check(len(models)==1, '缺少唯一的 IAS 人物描述')
-            aliases = native_aliases(resources,models[0])
+            check(model is not None, '缺少唯一的 IAS 人物描述')
+            if render_morph and not self.pending and efs_gain_only(resources, model, morph):
+                del model['model']['morph']
+                if notices is not None:
+                    notices.append('EFS 亮度是材质参数，帕鲁侧使用场景光照，未导出该滑条。独立 EFS 自动眨眼当前不受支持。')
+                return
+            aliases, packed, unsupported = native_aliases(resources,model)
         except (ValueError,IndexError,KeyError,TypeError,struct.error,OverflowError,AttributeError) as exc:
-            raise self.pending[0][2] from exc
+            if self.pending:
+                raise self.pending[0][2] from exc
+            raise ValueError(f'共享渲染材质的 IAS 形态描述无效：{exc}') from exc
         for key,record,error in self.pending:
             if key not in aliases or resources.get(('material',key)) is not record:
                 raise error
         for key,base in aliases.items():
             resources['material',key] = resources['material',base]
-        models[0]['_native_aliases'] = aliases
+        model['_native_aliases'] = aliases
+        if packed:
+            model['_packed_morph_steps'] = packed
+        if unsupported:
+            for fid in unsupported:
+                del morph['profiles'][fid]
+            if not morph['profiles']:
+                del model['model']['morph']
+            if notices is not None:
+                notices.append(f'{len(unsupported)} 个部件使用共享渲染器的非标准形态编码，'
+                               '保留其静态外观。该部分的表情和自动眨眼未导出。')
+
+
+def efs_gain_only(resources, model, spec):
+    """Validate the references of a material-only control in an IAS v3 descriptor."""
+    if (spec['version'] != 3 or spec['native_face_preserved'] is not True or
+            spec.get('blink') or len(spec['channels']) != 1 or not spec['profiles']):
+        return False
+    channel, = spec['channels']
+    validate_channel(channel)
+    seen = set()
+    for fid, profile in spec['profiles'].items():
+        mids = set(profile['materials'])
+        if (profile['controls'] != {channel['id']: render_materials.EFS_GAIN_CONTROL} or
+                fid not in model['profiles'] or
+                not mids or len(mids) != len(profile['materials'])):
+            return False
+        draws = [(mid, layout) for mid, layout in native_draws(resources['unit', fid].data)
+                 if mid in mids]
+        if {mid for mid, _ in draws} != mids or any(layout != 'packed' for _, layout in draws):
+            return False
+        seen.update(mids)
+    for mid in seen:
+        record = resources['material', mid]
+        if not record.render or not record.render.efs_gain:
+            return False
+    return True
 
 
 def verify_clone(root, base, capacity):
     check(root.length>=4 and read(root.data,24,'Q')[0]==0 and
-          read(root.data,16,'Q')[0]==root.length and not base.length,'形态材质头不匹配')
+          read(root.data,16,'Q')[0]==root.length and
+          (not base.length or (base.render is not None and base.render==root.render)),
+          '形态材质头不匹配')
     with root.gpu.open('rb') as f:
         f.seek(root.offset)
         check(f.read(4)==struct.pack('<I',179),'形态材质布局无效')
@@ -108,9 +155,14 @@ def verify_clone(root, base, capacity):
     params = dict(original['params'])
     for i,name in enumerate(CONTROLS[:capacity]):
         key = f'{resource_hash(name)>>32:08x}'
-        if i>=6:
+        if i>=6 or (base.render and base.render==root.render and key not in params):
             params[key] = (0.,)
         check(params.get(key)==(0.,), '形态材质标量无效')
+    extra = private['params'].keys()-params.keys()
+    if base.render:
+        check(all(private['params'][key]==(0.,) for key in extra),
+              '共享渲染形态材质增加了非中性的参数')
+        params.update((key,(0.,)) for key in extra)
     count = num(root.data,64)
     start = 136 + 12*count
     end = start + 20*len(params)
@@ -141,8 +193,10 @@ def native_aliases(r,m):
                 check(uid(resource_hash(entry))==key,'IAS Addon 与 Lua 资源 ID 不匹配')
                 owners.append(entry)
     check(len(owners)==1,'形态键缺少 IAS Addon 路径')
-    originals = {mid for (kind,mid),v in r.items() if kind=='material' and not v.length}
+    originals = {mid for (kind,mid),v in r.items() if kind=='material' and (not v.length or v.render)}
     aliases = {}
+    packed = {}
+    unsupported = set()
     for fid,part in spec['profiles'].items():
         controls = part['controls']
         check(0<len(controls)<=9 and set(controls)<=channels and
@@ -152,8 +206,7 @@ def native_aliases(r,m):
               '形态材质重复')
         capacity = 9 if len(controls)>6 else 6
         draws = [(mid,n) for mid,n in native_draws(r['unit',fid].data) if mid in mids]
-        check({mid for mid,_ in draws}==mids and all(n==capacity for _,n in draws),
-              '形态顶点布局或使用部件不匹配')
+        check({mid for mid,_ in draws}==mids,'形态材质使用部件不匹配')
         for mid in originals:
             private = uid(resource_hash(f'{owners[0]}/morph/{fid}/{capacity}/{mid}'))
             if private not in mids:
@@ -162,6 +215,15 @@ def native_aliases(r,m):
             verify_clone(r['material',private], r['material',mid], capacity)
             aliases[private]=mid
         check(mids<=aliases.keys(),'无法匹配形态材质的原版实例')
+        if any(n!=capacity for _,n in draws):
+            check(all(r['material',mid].render for mid,_ in draws),
+                  '形态顶点布局不匹配')
+            steps = {mid:render_materials.packed_morph_scale(r['material',mid])
+                     for mid,n in draws if n=='packed'}
+            if len(controls)==9 and set(steps)==mids and all(steps.values()):
+                packed[fid] = steps
+            else:
+                unsupported.add(fid)
     # Never allow a skin to re-use a private control material on an
     # unrelated geometry stream, even if hidden by its default variant.
     for (kind,fid),unit in r.items():
@@ -171,7 +233,7 @@ def native_aliases(r,m):
                     if mid in aliases:
                         check(mid in spec['profiles'].get(fid,{}).get('materials',[]),
                               '形态材质被其他部件引用')
-    return aliases
+    return aliases, packed, unsupported
 
 
 def face_record(record):
@@ -241,6 +303,23 @@ def payload(fields,part,capacity,basis):
     delta = lanes[:,:3*capacity].reshape(-1,capacity,3)
     check(np.isfinite(delta).all(), 'IAS 形态顶点含非有限值')
     return (delta @ basis.T)*AXIS
+
+
+def packed_payload(fields,part,step,basis):
+    """Decode four tagged 10/10/10 position offsets into IAS control order."""
+    tags = fields[4,0][part,3]
+    check(np.isfinite(tags).all() and np.all((tags>=0) & (tags<65536) & (tags==np.floor(tags))),
+          'IAS 压缩表情标签无效')
+    ids = (tags.astype('u4')[:,None] >> np.arange(0,16,4,dtype='u4')) & 15
+    check(np.all(ids<=9),'IAS 压缩表情通道超出范围')
+    packed = np.concatenate([fields[4,i][part,:2].view('<u4') for i in (1,2)],axis=1)
+    biased = packed + np.uint32(0xe0000000)
+    xyz = ((biased[:,:,None] >> np.array([0,10,20],dtype='u4')) & 1023).astype('f4')
+    xyz = (xyz-512)*step
+    rows,slots = np.nonzero(ids)
+    deltas = np.zeros((len(part),9,3),dtype='f4')
+    np.add.at(deltas,(rows,ids[rows,slots]-1),xyz[rows,slots])
+    return (deltas @ basis.T)*AXIS
 
 
 def prototypes(values, limit=160):

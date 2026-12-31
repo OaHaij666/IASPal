@@ -17,8 +17,25 @@ python converter/convert.py --help
 | --- | --- |
 | assets/templates/templates.zip | 准备 Blender、UE 5.1.1 和 Pillow，执行 `bash tools/ue/build.sh "$(mktemp -d)"`。可设置 BLENDER 和 EDITOR_CMD。该命令会重写模板 |
 | assets/ui/WBP_IASPal.uasset 和 WBP_IASPal.uexp | 在空的 Pal UE 工程执行 tools/ue/window.py，烘焙 /Game/IASPalUI，将成对产物放入该目录 |
+| assets/efs/IASPalEFS.pak | 由下方的 EFS 材质构建流程生成，Windows 和 Proton 共用 |
 | assets/data/hd2_stock_rigs.json.zlib 和同名元数据 | 按[转换原理](ALGORITHM.md)用对应采集包和 AQ 快照重建。采集前由 tools/stock-rigs/make_targets.py 生成 targets.json |
 | runtime/IASPalNative.dll | 使用 UE4SS SDK 构建 Win64 C++ 模块。Windows 版游戏和 Proton 使用同一模块 |
+
+## EFS 脸部 SDF 材质
+
+用 UE 5.1.1 Windows 编辑器创建并烘焙脸部专用材质。生成脚本、HLSL 和默认贴图都在仓库中，从空的 Pal 工程构建即可。Windows 编辑器也可通过独立 Wine 前缀运行。Windows 目标启用 SM5 和 SM6，着色代码内联在材质资源内。
+
+```powershell
+python tools/ue/build_efs.py prepare local/efs-cook
+$Work = (Resolve-Path local/efs-cook).Path
+$Editor = 'C:\UE5.1\Engine\Binaries\Win64\UnrealEditor-Cmd.exe'
+$Packages = python tools/ue/build_efs.py packages
+& $Editor "$Work\Probe\Pal.uproject" -run=pythonscript "-script=$Work\efs.py" -unattended -nop4 -nullrhi -stdout
+& $Editor "$Work\Probe\Pal.uproject" -run=cook -cooksinglepackagenorefs -targetplatform=Windows $Packages -unattended -nop4 -nullrhi -stdout
+python tools/ue/build_efs.py collect local/efs-cook
+```
+
+烘焙后检查日志里的 `/Game/IASPalEFS` 是否有材质编译失败或默认材质回退。运行时通过该包加载 M_Face。该材质使用 UE 的 Default Lit，SDF 调整基础色，遮罩控制平滑法线与原法线的混合。两端转换器随发行包提供同一份预编译资源。
 
 ## C++ 游戏运行时
 

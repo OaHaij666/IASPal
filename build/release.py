@@ -30,7 +30,8 @@ def members(platform):
                  '_internal/assets/data/hd2_stock_rigs.meta.json',
                  '_internal/runtime/IASPalNative.dll',
                  '_internal/runtime/LICENSE-nlohmann-json.txt',
-                 '_internal/assets/templates/templates.zip','_internal/python312.dll'])
+                 '_internal/assets/templates/templates.zip','_internal/assets/efs/IASPalEFS.pak',
+                 '_internal/python312.dll'])
     for name in required:
         if not (root/name).is_file():
             raise FileNotFoundError(root/name)
@@ -93,7 +94,7 @@ def verify_runtime():
     from PyInstaller.archive.readers import CArchiveReader
 
     sys.path.insert(0, str(ROOT / 'converter'))
-    from resources import RUNTIME_LICENSE, native_runtime
+    from resources import EFS_PAK, RUNTIME_LICENSE, native_runtime
 
     dll = native_runtime()
     linux = CArchiveReader(str(DIST / LINUX / 'IASPal'))
@@ -112,6 +113,10 @@ def verify_runtime():
             raise ValueError(f'outdated Linux manager file {path}')
         if (windows / path).read_bytes() != expected:
             raise ValueError(f'outdated Windows manager file {path}')
+    path = EFS_PAK.relative_to(ROOT).as_posix()
+    expected = EFS_PAK.read_bytes()
+    if linux.extract(path) != expected or (windows / path).read_bytes() != expected:
+        raise ValueError(f'outdated manager file {path}')
 
 
 def pack_skill(staging):

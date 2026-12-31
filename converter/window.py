@@ -234,7 +234,7 @@ class Window:
         self.button(row, '打开人物包…', self.pick, 'Run.TButton').pack(side='left', padx=self.px(6))
         self.button(row, '选择目录…', lambda: self.pick(True)).pack(side='left', padx=self.px(6))
         self.lockable.extend(row.winfo_children())
-        self._message('仅支持 HD2 原版材质。离线转换无需 Blender 或 UE，游戏内需要 UE4SS。')
+        self._message('支持已识别的 HD2 原版、EFS 1.1 与 Workshop Shared v7 材质。')
         if self.profile or self.materials or self.face:
             self._message(self._extras(), TEAL)
 
@@ -685,7 +685,7 @@ class Window:
                     self.welcome()
                 reason = str(exc) or type(exc).__name__
                 if isinstance(exc, CustomShaderError):
-                    self._message('含自定义 Shader，已停止转换。请使用原版材质版本。', RED,
+                    self._message('含未支持的自定义 Shader，已停止转换。请查看具体材质。', RED,
                                   f'{self.input}\n\n{reason}')
                     return
                 self._message(f'{failure}   {reason[:54]}', RED,

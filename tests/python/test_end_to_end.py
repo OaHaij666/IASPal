@@ -208,11 +208,13 @@ class ConversionTests(unittest.TestCase):
 
     def test_runtime_bundle_rejects_old_module(self):
         dll = resources.RUNTIME/'IASPalNative.dll'
+        efs = self.root/'assets/efs/IASPalEFS.pak'
         with mock.multiple(resources, ROOT=self.root, DOCS=self.root/'docs',
-                           ASSETS=self.root/'assets',
+                           ASSETS=self.root/'assets', EFS_PAK=efs,
                            TEMPLATES=self.root/'assets/templates/templates.zip'):
             data = resources.bundle_data()
             self.assertIn((str(dll), 'runtime'), data)
+            self.assertIn((str(efs), 'assets/efs'), data)
             self.assertFalse(any(name.endswith('.lua') for name, _ in data))
         dll.write_bytes(PE_HEADER+b'start_mod\0uninstall_mod\0')
         with self.assertRaisesRegex(ValueError, 'IASPalNative.dll 版本过旧'):

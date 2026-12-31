@@ -5,6 +5,7 @@ import sys
 ROOT = Path(sys._MEIPASS) if getattr(sys, 'frozen', False) else Path(__file__).resolve().parents[1]
 ASSETS = ROOT / 'assets'
 TEMPLATES = ASSETS / 'templates' / 'templates.zip'
+EFS_PAK = ASSETS / 'efs' / 'IASPalEFS.pak'
 RUNTIME = ROOT / 'runtime'
 DOCS = ROOT / 'docs'
 RUNTIME_LICENSE = 'LICENSE-nlohmann-json.txt'
@@ -30,7 +31,7 @@ def native_runtime():
 def bundle_data():
     files = [DOCS / 'INSTALL.txt', native_runtime(), RUNTIME / RUNTIME_LICENSE,
              ASSETS / 'ui' / 'WBP_IASPal.uasset', ASSETS / 'ui' / 'WBP_IASPal.uexp',
-             TEMPLATES, ASSETS / 'icons' / 'iaspal.png',
+             TEMPLATES, EFS_PAK, ASSETS / 'icons' / 'iaspal.png',
              ASSETS / 'data' / 'hd2_stock_rigs.json.zlib',
              ASSETS / 'data' / 'hd2_stock_rigs.meta.json']
     return [(str(f), str(f.parent.relative_to(ROOT))) for f in files]

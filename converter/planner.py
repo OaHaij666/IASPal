@@ -98,8 +98,8 @@ def normalize(r, m, p, warnings):
         model['shapes']['head'] = {'无独立头部':[]}
         warnings.append('作者未定义单独的头部，使用身体包中的模型。请确认身体已包含所需头部外观。')
     if model.get('morph'):
-        check(m.get('_native_aliases'), 'IAS 形态键缺少已验证的 v3 材质或对应的原版底材')
-        warnings.append('已匹配 IAS 官方形态键和原版底材，忽略 HD2 GPU 程序。')
+        check(m.get('_native_aliases'), 'IAS 形态键缺少已验证的 v3 材质或对应底材')
+        warnings.append('已匹配 IAS 原生形态键和底材，使用顶点数据重建表情。')
     if m.get('equipmentSockets'):
         warnings.append('检测到 HD2 收纳挂点，帕鲁仍使用自己的装备挂点。')
     if m.get('authorGrips'):

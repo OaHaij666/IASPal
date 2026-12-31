@@ -1,6 +1,7 @@
 #include "ue_game.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace iaspal::game {
@@ -23,6 +24,7 @@ Handle UnrealGame::remember(Object* object) {
     const auto found = reverse_.find(object);
     if (found != reverse_.end()) {
         if (objects_.at(found->second).get() == object) return found->second;
+        faces_.erase(found->second);
         objects_.erase(found->second);
         reverse_.erase(found);
     }
@@ -37,7 +39,11 @@ Object* UnrealGame::object(Handle handle) {
     return found == objects_.end() ? nullptr : found->second.get();
 }
 
-bool UnrealGame::valid(Handle handle) { return engine_.valid(object(handle)); }
+bool UnrealGame::valid(Handle handle) {
+    if (engine_.valid(object(handle))) return true;
+    faces_.erase(handle);
+    return false;
+}
 
 Object* UnrealGame::require(Handle handle) {
     auto* result = object(handle);
@@ -244,10 +250,13 @@ Object* UnrealGame::load_cached(const std::string& path) {
     return asset;
 }
 
-void UnrealGame::apply_material(Object* component, const MaterialPlan& material) {
+void UnrealGame::apply_material(Handle handle, Object* component, const MaterialPlan& material) {
     auto* parent = load_cached(material.binding.parentPath);
     const auto* binding = &material.binding;
     if (!engine_.valid(parent)) {
+        if (binding->parentPath.find("/Game/IASPalEFS/") == 0) {
+            throw std::runtime_error("Missing cooked EFS material " + binding->parentPath);
+        }
         binding = &material.clothFallback;
         parent = load_cached(binding->parentPath);
     }
@@ -258,6 +267,7 @@ void UnrealGame::apply_material(Object* component, const MaterialPlan& material)
         args.set(L"OptionalName", std::wstring{L"None"});
     });
     if (!engine_.valid(instance)) throw std::runtime_error("Could not create a material instance");
+    if (binding->needsHeadFrame) faces_[handle].instances.push_back(engine_.weak(instance));
     for (const auto& param : binding->parameters) {
         const auto name = widen(param.name);
         if (const auto* path = std::get_if<std::string>(&param.value)) {
@@ -325,7 +335,7 @@ Handle UnrealGame::create_mesh(const PlayerFrame& frame, const ComponentPlan& pl
             args.set(L"bInFollowerShouldTickPose", false);
         });
         else animation_tick(id, 0);
-        for (const auto& material : plan.materials) apply_material(visual, material);
+        for (const auto& material : plan.materials) apply_material(id, visual, material);
     } catch (...) {
         try { destroy(frame.player, id); } catch (...) {}
         assets_.clear();
@@ -336,12 +346,38 @@ Handle UnrealGame::create_mesh(const PlayerFrame& frame, const ComponentPlan& pl
 }
 
 void UnrealGame::destroy(Handle player, Handle mesh) {
+    faces_.erase(mesh);
     auto* component = require(mesh);
     engine_.call<void>(component, L"K2_DestroyComponent", [&](Engine::Args& args) {
         args.set(L"Object", object(player));
     });
     objects_.erase(mesh);
     reverse_.erase(component);
+}
+
+void UnrealGame::face_frame(Handle handle, const Quat& rotation) {
+    const auto found = faces_.find(handle);
+    if (found == faces_.end()) return;
+    auto& face = found->second;
+    if (face.last) {
+        const auto& last = *face.last;
+        const double dot = last.x * rotation.x + last.y * rotation.y + last.z * rotation.z + last.w * rotation.w;
+        if (std::abs(dot) > 0.9999995) return;
+    }
+    static constexpr std::array axes{Vec3{0, 1, 0}, Vec3{1, 0, 0}, Vec3{0, 0, 1}};
+    static constexpr std::array names{L"HeadForward", L"HeadRight", L"HeadUp"};
+    for (const auto& weak : face.instances) {
+        auto* mid = weak.get();
+        if (!engine_.valid(mid)) continue;
+        for (std::size_t i = 0; i < axes.size(); ++i) {
+            const auto axis = rotation.rotate(axes[i]);
+            engine_.call<void>(mid, L"SetVectorParameterValue", [&](Engine::Args& args) {
+                args.set(L"ParameterName", std::wstring(names[i]));
+                args.set(L"Value", std::array<double, 4>{axis.x, axis.y, axis.z, 0});
+            });
+        }
+    }
+    face.last = rotation;
 }
 
 void UnrealGame::visibility(Handle mesh, bool visible) {

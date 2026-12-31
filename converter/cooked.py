@@ -205,7 +205,11 @@ def packed_mask(r,tx,nar,adjust,armor=None):
     elif 'Mra' in tx:
         mra=decode(r,tx['Mra']) if tx['Mra'] else None
         channels=[mra.getchannel(i) if mra else None for i in range(3)]
-        if tx.get('clearcoat'):
+        if mra and tx.get('render_mask')=='cloth':
+            channels = [channels[0],ImageChops.invert(mra.getchannel(3)),channels[2]]
+        elif tx.get('render_mask')=='hair':
+            channels[:2] = [None,None]
+        elif tx.get('clearcoat'):
             channels[0] = None  # Original.R is clearcoat, not metal.
     else:
         light=tx['IlluminateData']
@@ -285,8 +289,18 @@ def emission_image(r,effect):
     return result.point([round(i*c**(1/2.2)) for c in color for i in range(256)])
 
 
+def bake_efs_face(r, settings, bake, maps):
+    bindings = {}
+    for role, source in settings['maps'].items():
+        key = ('M', 'efs_face', source)
+        if key not in maps:
+            bake(key, decode(r, source))
+        bindings[role] = maps[key]
+    return dict(role='Face', maps=bindings)
+
+
 def bake_effect(r,effect,bake,maps):
-    """Resolve source texture references to cooked names for the Lua runtime."""
+    """Resolve source texture references to cooked material parameters."""
     slot = dict(effect)
     if 'strength' in effect:
         key = ('B','emission',effect['emission'],effect['emission_alpha'],tuple(effect['emission_color']),effect.get('mono_emission'))
@@ -346,8 +360,12 @@ def _cook_one(z,r,parts,bones,maps=None):
             del nar
         del armor
         row = [maps[base],maps[normal],maps[mask]]
-        if mat['effect']['kind']!='cloth':
-            row.append(bake_effect(r,mat['effect'],bake,maps))
+        if mat['effect']['kind']!='cloth' or 'efs' in mat['effect']:
+            effect = bake_effect(r,mat['effect'],bake,maps)
+            if 'efs' in effect:
+                effect['efs'] = bake_efs_face(r,effect['efs'],bake,maps)
+                effect['efs']['has_normal'] = bool(n)
+            row.append(effect)
         slots.append(row)
     return assets,slots
 

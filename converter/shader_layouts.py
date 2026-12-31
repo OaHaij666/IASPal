@@ -1,9 +1,10 @@
-"""Read AQ material bindings as data. The game loads only Palworld materials."""
+"""Read source material bindings for the Palworld renderer."""
 from dataclasses import dataclass
 import math
 
 from ias_read import ADV, check, material
 from shader_policy import require_stock
+import render_materials
 
 BASIC = {'d51d2a873865d4e5': 'Basic', '7712ee7808e0ec50': 'Basic+',
          '2f9c50d9129837fe': 'Basic+ Legacy', '87da288c087e87e2': 'Albedo/Normal/Mra'}
@@ -59,13 +60,18 @@ def read_chain(resources, mid):
     chain = []
     visited = set()
     current = mid
+    render = None
     while ('material',current) in resources:
         check(current not in visited, f'材质 {mid} 的父材质引用成环')
         visited.add(current)
         entry = resources['material',current]
-        require_stock('材质继承链','material',current,entry)
+        if entry.render is None:
+            require_stock('材质继承链','material',current,entry)
         node = material(entry.data)
         chain.append((current,node))
+        if entry.render is not None:
+            render = entry.render
+            break
         current = node['parent']
         check(int(current,16),f'材质 {mid} 的根 {chain[-1][0]} 缺少原版父材质引用')
     textures, params = {}, {}
@@ -74,10 +80,21 @@ def read_chain(resources, mid):
         params.update(node['params'])
     check(all(math.isfinite(x) for row in params.values() for x in row), f'材质 {mid} 参数非有限')
     return dict(parent=chain[0][1]['parent'], textures=textures, params=params,
-                lineage=[key for key,_ in chain], embedded=False, family=current)
+                lineage=[key for key,_ in chain], embedded=False,
+                family=render.family if render else current, render=render)
 
 
 def classify(mat):
+    render = mat.get('render')
+    if render:
+        slots = dict(albedo=render_materials.MAIN,nar=render.normal_slot)
+        if render.mask_slot:
+            slots['mra'] = render.mask_slot
+        if render.effect in ('masked','outline'):
+            slots['clip_mask'] = render_materials.MAIN
+        if render.effect=='glass':
+            slots['alpha_mask'] = render_materials.MAIN
+        return Layout(render.family,slots,'masked' if render.effect=='outline' else render.effect)
     family = mat['family']
     check(family in STOCK, f"材质 {mat['lineage'][0]} 的父材质未确认属于支持的原版模板 {family}，"
                             "请核对配套材质包或补充原版模板资料。")
@@ -119,6 +136,8 @@ def effects(mat, layout, selected, rule, warnings):
             spec.update(mask=selected['id_mask'],threshold=.5,lut_cutout=True)
         else:
             spec.update(mask=selected['clip_mask'],threshold=mat['threshold'])
+            if mat.get('render') and 'clip_mask' not in rule:
+                spec['alpha_channel'] = 3
         warnings.append('裁剪按遮罩和阈值重建，边缘受压缩及 mip 影响。')
     if kind=='glass':
         opacity = scalar(params,'ab58e70d',.55) if layout.name=='Glass' else .55
@@ -127,6 +146,8 @@ def effects(mat, layout, selected, rule, warnings):
             spec.update(alpha=mat['glass_map'],alpha_channel=3)
         if selected.get('alpha_mask'):
             spec['alpha'] = selected['alpha_mask']
+            if mat.get('render') and 'alpha_mask' not in rule:
+                spec['alpha_channel'] = 3
         warnings.append('透明效果使用帕鲁 Jewel 材质，折射与透明度按近似值处理。')
     if kind=='flow':
         rgb = [(x/255)**2.2 for x in mat.get('color',[255,255,255])]

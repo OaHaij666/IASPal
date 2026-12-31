@@ -12,6 +12,8 @@ struct Session::Outfit {
     struct Mesh {
         Handle object;
         int palette;
+        bool needsHeadFrame;
+        bool visible{};
     };
     struct Writer {
         Handle object;
@@ -35,6 +37,8 @@ struct Session::Outfit {
     std::map<std::size_t, std::vector<Writer>> writers;
     std::vector<std::size_t> render;
     std::map<Handle, bool> originals;
+    std::optional<std::size_t> head;
+    Quat inverseHeadBind;
 };
 
 Session::Session(GameApi& game, std::filesystem::path mods) : game_(game), mods_(std::move(mods)) {}
@@ -124,7 +128,19 @@ void Session::select() {
         const Handle mesh = game_.create_mesh(frame_, *plan,
             leader == outfit.leaders.end() ? 0 : leader->second, outfit.preview);
         if (!mesh) throw std::runtime_error("Could not create " + plan->id);
-        outfit.meshes.emplace(plan->id, Outfit::Mesh{mesh, palette});
+        const auto hasFace = std::any_of(plan->materials.begin(), plan->materials.end(),
+            [](const auto& material) { return material.binding.needsHeadFrame; });
+        if (hasFace && !outfit.head) {
+            const auto& names = outfit.pose.bone_names();
+            const auto it = std::find(names.begin(), names.end(), "head");
+            if (it != names.end()) {
+                outfit.head = static_cast<std::size_t>(it - names.begin());
+                const auto& q = skin.descriptor.at("bones").at(*outfit.head).at("q");
+                outfit.inverseHeadBind = Quat{
+                    q[0].get<double>(), -q[1].get<double>(), -q[2].get<double>(), q[3].get<double>()}.inverse();
+            }
+        }
+        outfit.meshes.emplace(plan->id, Outfit::Mesh{mesh, palette, hasFace});
         if (leader != outfit.leaders.end()) continue;
         addedLeader = true;
         outfit.leaders.emplace(palette, mesh);
@@ -147,13 +163,14 @@ void Session::select() {
         }
     }
     outfit.force = true;
-    if (addedLeader) {
+    for (auto& [id, mesh] : outfit.meshes) mesh.visible = selection.renderIds.count(id) != 0;
+    if (addedLeader || outfit.head) {
         const auto dt = std::max(0.0, frame_.seconds - outfit.last);
         outfit.last = frame_.seconds;
         update_pose(dt);
     }
-    for (const auto& [id, mesh] : outfit.meshes) {
-        game_.visibility(mesh.object, selection.renderIds.count(id) != 0);
+    for (const auto& entry : outfit.meshes) {
+        game_.visibility(entry.second.object, entry.second.visible);
     }
 }
 
@@ -178,9 +195,11 @@ void Session::update_pose(double dt) {
     outfit.pose.animate(outfit.samples, dt, frame_.grounded, wardrobe_.compensation(), skin.face);
     ias::Poses const* poses = nullptr;
     const std::vector<unsigned char>* written = nullptr;
+    std::optional<Transform> world;
     if (skin.physicsEnabled && outfit.physics.active() && !outfit.physicsFailed) {
         try {
-            const auto& simulated = outfit.physics.step(outfit.pose.animated(), game_.world_transform(outfit.source),
+            world = game_.world_transform(outfit.source);
+            const auto& simulated = outfit.physics.step(outfit.pose.animated(), *world,
                 skin.descriptor.value("scale", 1.0), skin.physicsAmplitude, dt);
             poses = &simulated.poses;
             written = &simulated.written;
@@ -191,7 +210,15 @@ void Session::update_pose(double dt) {
     }
     const ias::Poses empty;
     const std::vector<unsigned char> unwritten;
-    outfit.pose.compose(poses ? *poses : empty, written ? *written : unwritten);
+    const auto& composed = outfit.pose.compose(poses ? *poses : empty, written ? *written : unwritten);
+    if (outfit.head) {
+        if (!world) world = game_.world_transform(outfit.source);
+        const auto rotation = world->q * composed[*outfit.head].q * outfit.inverseHeadBind;
+        for (const auto& entry : outfit.meshes) {
+            const auto& mesh = entry.second;
+            if (mesh.visible && mesh.needsHeadFrame) game_.face_frame(mesh.object, rotation);
+        }
+    }
     for (const auto& change : outfit.pose.writes(outfit.render, outfit.force)) {
         for (const auto& writer : outfit.writers.at(change.bone)) {
             game_.write(writer.object, writer.localBone, change.transform);

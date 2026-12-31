@@ -30,3 +30,4 @@ __pycache__/
 # Pending redistribution review. Keep build scripts and metadata visible.
 /tools/stock-rigs/targets.json
 !/assets/templates/templates.zip
+!/assets/efs/IASPalEFS.pak

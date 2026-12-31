@@ -152,7 +152,7 @@ def stream(unit,p,sections,sk,*,payload=None,stats=None,positions_only=False,mor
     check(off==stride and all((k,0) in fields for k in (0,1,4,6,7)), 'unsupported skin layout')
     capacity = expressions.layout(formats,stride)
     check(formats[0,0] in (2,3,34,35) and formats[1,0] in (2,3,21,30,34,35)
-          and (formats[4,0] in (1,33) or capacity), 'unsupported position, normal or UV layout')
+          and formats[4,0] in (1,3,33), 'unsupported position, normal or UV layout')
     if not positions_only:
         check({ch for k,ch in fields if k==6} == {ch for k,ch in fields if k==7},
               'missing joint or weight channel')
@@ -212,8 +212,13 @@ def stream(unit,p,sections,sk,*,payload=None,stats=None,positions_only=False,mor
         if morph is not None:
             delta = None
             if mid in morph['materials']:
-                check(capacity, '缺少 IAS 扩展顶点数据')
-                delta = expressions.payload(fields,part,capacity,basis)
+                step = morph.get('packed_steps',{}).get(mid)
+                if step is not None:
+                    check(expressions.packed_layout(formats,stride), '缺少 IAS 压缩表情顶点数据')
+                    delta = expressions.packed_payload(fields,part,step,basis)
+                else:
+                    check(capacity, '缺少 IAS 扩展顶点数据')
+                    delta = expressions.payload(fields,part,capacity,basis)
             row += (delta,)
         yield row
 
@@ -428,6 +433,8 @@ def build(r,model,physics,chosen,scale=None,*,split=False,material_rules=None,ma
             for i,shifts in expressions.face_bones(face,sk):
                 bones[joint(i)-1].setdefault('expressions',{})[fid]=shifts
         morph = (model['model'].get('morph') or {}).get('profiles',{}).get(fid)
+        if morph:
+            morph = dict(morph,packed_steps=model.get('_packed_morph_steps',{}).get(fid,{}))
         helpers = {}
         for mid,pos,no,uv,faces,joints,w,*extra in unit_streams(unit,source,stats,morph):
             sections += 1

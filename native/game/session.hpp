@@ -46,6 +46,7 @@ public:
     virtual void visibility(Handle mesh, bool visible) = 0;
     virtual void verify_palette(Handle mesh, std::size_t count) = 0;
     virtual void write(Handle mesh, std::size_t local_bone, const Transform& transform) = 0;
+    virtual void face_frame(Handle, const Quat&) {}
     virtual void log(std::string_view message) = 0;
 };
 

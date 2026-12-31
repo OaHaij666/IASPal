@@ -38,7 +38,7 @@
 
 支持 IAS 2.2.1 的头发与衣物物理、衣物驱动、形态键和自动眨眼。独立 HD2FF FaceProfile 可通过「补充表情包」或 `--face` 加载。进入单机世界按 F4 打开「表情」调节。旧皮肤需要重新转换才能获得之前未导出的数据。
 
-IAS 原生形态键会在确认原版底材后以辅助骨骼近似顶点位移，法线沿用原网格。皮肤作者单独编写的 Shader、AQ Ultra 和独立着色器库仍会导致整包拒绝。透明、发光和流光效果可能与原作有差异。
+支持采用 **EFS 1.1** 或 **Workshop Shared v7** 已识别材质布局的皮肤。直接打开皮肤包即可。EFS 脸部用 IASPal 的 SDF 材质，脸部保留场景光照，阴影随头部与主光方向变化。其余 EFS 分区和 Workshop 使用帕鲁内置材质近似。IAS 原生形态键使用辅助骨骼重建顶点位移。未识别的 Shader、AQ Ultra 和独立着色器库仍会导致整包拒绝。
 
 - 转换失败时，点击「导出诊断」，查看[用户手册与 CLI 参数](docs/README.md)，或配合 [iaspal-repair Skill](skills/iaspal-repair/SKILL.md) 排查。
 - 连续切换皮肤时曾出现卡死。若遇到此问题，请保留本次的 `UE4SS.log`，在 [Issues](https://github.com/OaHaij666/IASPal/issues) 中注明切换前后的皮肤、差分和物理设置。

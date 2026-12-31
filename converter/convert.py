@@ -14,7 +14,7 @@ import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from resources import ASSETS, RUNTIME, DOCS, RUNTIME_LICENSE, native_runtime
+from resources import ASSETS, EFS_PAK, RUNTIME, DOCS, RUNTIME_LICENSE, native_runtime
 from ias_read import archive, descriptor_tables, check, same_resource
 import cooked, mesh, pak, planner
 import expressions
@@ -150,7 +150,7 @@ def prepare(path, work, profile=None, materials=None, face=None):
     if any(kind=='lua' for kind,_ in r):
         models, ph = descriptor_tables(r)
         check(all(not any(k.startswith('_') for k in row) for row in models),'IAS 描述含内部保留字段')
-        scan.resolve(r,models)
+        scan.resolve(r,models,warnings)
         if all(row.get('model',{}).get('ordinaryReplacement') for row in models):
             check(not ph,'普通护甲描述不应包含附加物理')
             r,locations=ordinary.unwrap(models,r)
@@ -161,7 +161,7 @@ def prepare(path, work, profile=None, materials=None, face=None):
             check(m.get('rig') in ('pose164','legacy') and m.get('schema')==1,
                   '需要 schema 1 的 pose164 或 legacy 人物描述')
     else:
-        scan.resolve(r,[])
+        scan.resolve(r,[],warnings)
         m, ph = ordinary.describe(path,r,locations,warnings,meta=manifest), {}
     if faces:
         m['_faces'] = {fid:p for fid,p in faces.items() if ('unit',fid) in r}
@@ -371,7 +371,13 @@ def build(args,work,prepared=None):
     h.update(m['model']['name'].encode())
     # Two colourways can reuse every Unit and texture ID. Include the actual
     # source data and UVs so their component folders can coexist in game.
-    for key in sorted({v for row in decisions.values() for v in row['textures'].values() if v}):
+    source_textures = {v for row in decisions.values() for v in row['textures'].values() if v}
+    efs_roles = Counter()
+    for row in decisions.values():
+        if efs := row['effect'].get('efs'):
+            source_textures.update(efs['maps'].values())
+            efs_roles[efs['role']] += 1
+    for key in sorted(source_textures):
         item = r['texture',key]
         h.update(item.data[192:340])
         with item.gpu.open('rb') as f:
@@ -391,8 +397,18 @@ def build(args,work,prepared=None):
     directory='IAS'+h.hexdigest()[:8]
     warnings = list(plan['warnings'])
     warnings.extend(dict.fromkeys(w for d in decisions.values() for w in d['warnings']))
+    outlines = {fid:m['_assets'].outline_draws[fid] for fid in components
+                if fid in m['_assets'].outline_draws}
+    if outlines:
+        warnings.append(f'跳过 {len(outlines)} 个部件中的独立描边绘制段，保留其主体。')
+    overlays = {fid:m['_assets'].overlay_draws[fid] for fid in components
+                if fid in m['_assets'].overlay_draws}
+    if overlays:
+        warnings.append(f'跳过 {len(overlays)} 个部件中的 EFS 独立阴影叠加段。')
+    if any(d['mode']=='EFS 1.1' for d in decisions.values()):
+        warnings.append('EFS 的脸部 SDF 使用帕鲁专用材质，其余分区使用帕鲁内置材质。')
     effects = Counter(d['effect']['kind'] for d in decisions.values())
-    warnings.append('仅转换已识别的 HD2 原版材质。使用帕鲁预编译效果和 UV0，最高 2048。')
+    warnings.append('使用帕鲁预编译效果和 UV0，贴图最高 2048。')
     geometry = meta['geometry']
     if geometry.get('embedded_markers'):
         warnings.append(f"去掉 {geometry['embedded_markers']} 个独立的零权重亚毫米占位三角形。")
@@ -415,16 +431,21 @@ def build(args,work,prepared=None):
                 for p in meta['profiles']),physics_profiles=len(meta['profiles']),warnings=warnings,
                 body=body,head=head,variants=sum('owner' not in c for c in components.values()),
                 render_components=len(components)-len(meta.get('shared_meshes',{})),geometry=geometry,groups=len(domains),
-                effects=dict(effects),material_map=decisions,
+                effects=dict(effects),material_map=decisions,outline_draws_omitted=outlines,
                 options=selected_options, selected_only=plan['selected_only'], features=features(m),
                 overrides={k:v for k,v in m['_profile'].items() if k in ('unit_map','bone_map','materials','omit_units') and v})
+    if overlays:
+        report['shadow_overlays_omitted'] = overlays
     if m.get('_faces') and not set(m['_faces']).intersection(components):
         warnings.append('当前选择未包含表情包匹配的头部。请核对头部方案和差分。')
     if meta.get('expressions'):
         spec=meta['expressions']
         report['expressions']=dict(channels=[c['id'] for c in spec['channels']],
                                    blink=spec['blink'],units=list(spec['units']),
-                                   stock_materials=m.get('_native_aliases',{}))
+                                   stock_materials=dict(sorted(m.get('_native_aliases', {}).items())))
+        if m.get('_packed_morph_steps'):
+            report['expressions']['packed_units'] = [fid for fid in spec['units']
+                                                       if fid in m['_packed_morph_steps']]
         if 'max_morph_error_mm' in geometry:
             warnings.append(f"形态键使用辅助骨骼，单通道顶点最大近似误差 {geometry['max_morph_error_mm']:.3f} mm（原骨架）。法线沿用绑定网格。")
     if meta['profiles']:
@@ -452,7 +473,12 @@ def build(args,work,prepared=None):
         warnings.append(f"角色分为 {len(meta['palettes'])} 套局部骨架，共用同一个动作和物理解算结果。请在游戏内检查部件接缝。")
     progress(args,f"{report['bones']} 根骨骼，{report['groups']} 组差分，{report['chains']} 条物理链")
     if dry:
+        if efs_roles:
+            report['efs_materials'] = dict(efs_roles)
         return report
+    if efs_roles:
+        check(EFS_PAK.is_file(), '缺少 IASPalEFS.pak，开发环境请按 docs/BUILD.md 生成材质包')
+        report['efs_materials'] = dict(efs_roles)
     if meta['profiles']:
         warnings.append('若附加骨物理未能绑定，可在游戏的 UE4SS.log 中查看原因。')
     meta.update(skin=dict(id=m['model'].get('id',directory),name=m['model']['name'],
@@ -472,6 +498,8 @@ def build(args,work,prepared=None):
     package=install/f'Pal/Content/Paks/~mods/IASPal_{directory}.pak'
     package.parent.mkdir(parents=True)
     pak.write(package,assets)
+    if efs_roles:
+        shutil.copyfile(EFS_PAK, package.with_name(EFS_PAK.name))
     pak.write(package.with_name('IASPalUI.pak'),{
         'IASPalUI/'+name:(ASSETS/'ui'/name).read_bytes()
         for name in ('WBP_IASPal.uasset','WBP_IASPal.uexp')})
@@ -544,7 +572,7 @@ def display(data,args):
 
 
 def main(argv=None):
-    parser=argparse.ArgumentParser(description='IASPal · 将 HD2 普通护甲替换包或 IAS 2.x 人物包转换为幻兽帕鲁安装 ZIP。仅支持 HD2 原版材质，含自定义 Shader 的包将被拒绝。无参数启动窗口。')
+    parser=argparse.ArgumentParser(description='IASPal · 将 HD2 普通护甲替换包或 IAS 2.x 人物包转换为幻兽帕鲁安装 ZIP。支持已识别的原版、EFS 1.1 与 Workshop Shared v7 材质。无参数启动窗口。')
     parser.add_argument('input',type=Path,nargs='?',help='人物包 .7z、.zip、.patch_N 主文件或已解压的目录')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--gui',action='store_true',help='打开图形界面，可预载人物包和 --profile')

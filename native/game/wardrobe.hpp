@@ -42,6 +42,7 @@ struct MaterialParameter {
 struct MaterialBinding {
     std::string parentPath;
     std::vector<MaterialParameter> parameters;
+    bool needsHeadFrame{};
 };
 
 struct MaterialPlan {

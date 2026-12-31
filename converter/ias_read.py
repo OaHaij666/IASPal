@@ -6,6 +6,10 @@ import struct
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from render_materials import RenderMaterial
 
 TYPES = {0xE0A48D0BE9A7453F:'unit', 0x18DEAD01056B72E9:'bones',
          0xEAC0B497876ADEDF:'material', 0xCD4238C6A0C69E32:'texture',
@@ -29,6 +33,20 @@ def num(d, at):
 def uid(x):
     return f'{x:016x}'
 
+def resource_hash(path):
+    """Stingray's resource ID (MurmurHash64A, seed zero)."""
+    data = path.encode()
+    mask, mul = (1 << 64)-1, 0xc6a4a7935bd1e995
+    h = len(data)*mul & mask
+    for at in range(0, len(data), 8):
+        word = int.from_bytes(data[at:at+8], 'little')
+        if at+8 <= len(data):
+            word = word*mul & mask
+            word = (word ^ (word >> 47))*mul & mask
+        h = (h ^ word)*mul & mask
+    h = (h ^ (h >> 47))*mul & mask
+    return h ^ (h >> 47)
+
 def offsets(d, base):
     count = num(d, base)
     check(count < 65536, 'unsupported offset table')
@@ -40,6 +58,7 @@ class Resource:
     gpu: Path
     offset: int
     length: int
+    render: 'RenderMaterial | None' = None
 
     def payload(self):
         with self.gpu.open('rb') as handle:

@@ -74,6 +74,26 @@ MaterialBinding material(const Json& row, const Json& effect, const std::string&
             rgb.at(0).get<double>(), rgb.at(1).get<double>(), rgb.at(2).get<double>(), opacity}});
     };
 
+    if (const auto efs = effect.find("efs"); efs != effect.end() && efs->value("role", "") == "Face") {
+        result.parentPath = "/Game/IASPalEFS/M_Face.M_Face";
+        result.needsHeadFrame = true;
+        texture("Base", row.at(0));
+        texture("NormalMap", row.at(1));
+        texture("MaterialProperties", row.at(2));
+        scalar("HasNormal", efs->value("has_normal", false) ? 1 : 0);
+        const auto alpha = effect.value("mask", Json());
+        texture("AlphaMap", alpha);
+        scalar("HasAlpha", alpha.is_null() ? 0 : 1);
+        const auto& maps = efs->at("maps");
+        texture("FaceSDF", maps.at("FaceSDF"));
+        if (const auto mask = maps.find("FaceMask"); mask != maps.end() && !mask->is_null()) {
+            texture("FaceMask", *mask);
+            scalar("HasFaceMask", 1);
+        }
+        scalar("MaskedProperties", kind == "masked" ? 1 : 0);
+        return result;
+    }
+
     if (kind == "flow") {
         const auto noise = effect.value("noise", Json());
         const auto opacity = effect.at("opacity").get<double>();
@@ -152,7 +172,7 @@ ComponentPlan component(const std::string& id, const Json& unit, std::size_t pal
             kind = "cloth";
         }
         auto fallback = material(row, empty, textures, "cloth");
-        auto binding = kind == "cloth" ? fallback : material(row, fx, textures, kind);
+        auto binding = kind == "cloth" && !fx.contains("efs") ? fallback : material(row, fx, textures, kind);
         plan.materials.push_back({i, std::move(binding), std::move(fallback)});
     }
     return plan;

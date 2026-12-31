@@ -111,6 +111,8 @@ def texture_keys(mat):
     mask = ('basic', tx['Mra']) if 'Mra' in tx else ('advanced', tx['Nar'], tx['IlluminateData'])
     if 'ClipMetal' in tx:
         mask = ('clip', tx['Nar'], tx['ClipMetal'])
+    if tx.get('render_mask'):
+        mask = (tx['render_mask'],tx['Mra'])
     lut = tx.get('Lut')
     if lut:
         mask = ('lut',lut,tx['Nar'])
@@ -154,6 +156,11 @@ def resolve(r, mid, rules=None, report=None):
     layout = shaders.classify(mat)
     mode = layout.name
     warnings = []
+    render = mat.get('render')
+    source_bindings = mat['textures']
+    if render and render.family=='Workshop Shared v7':
+        warnings.append(f'{render.family} 使用静态贴图与帕鲁材质重建。原版描边、阴影渐变、'
+                        '屏幕空间高光和分层折射无法复现。')
     color = choose_color(mat,layout,rule,field)
     slots = dict(layout.slots)
     use_lut = 'lut' in slots and 'color' not in rule and 'albedo' not in rule
@@ -233,6 +240,8 @@ def resolve(r, mid, rules=None, report=None):
               IlluminateData=selected.get('illuminate'))
     if 'mra' in slots:
         tx['Mra'] = selected['mra']
+        if render and 'mra' not in rule:
+            tx['render_mask'] = render.mask_kind
     if use_lut:
         lut_info = texture_info(r,selected['lut'])
         mask_info = texture_info(r,selected['id_mask'],allow_array=True)
@@ -262,6 +271,19 @@ def resolve(r, mid, rules=None, report=None):
     if adjustments:
         mat['adjustments'] = adjustments
     mat['effect'] = shaders.effects(mat,layout,selected,rule,warnings)
+    if render and render.efs_maps and mat['effect']['kind'] in ('cloth','masked','emissive'):
+        maps = {}
+        for role in render.efs_maps:
+            slot, source = shaders.render_materials.EFS_MAPS[role]
+            key = source_bindings.get(slot)
+            if ('texture',key) not in r:
+                warnings.append(f'{source} 贴图缺失，使用可用的脸部贴图及帕鲁材质。')
+                continue
+            texture_info(r,key)
+            maps[role] = key
+        if 'FaceSDF' in maps:
+            mat['effect']['efs'] = dict(role='Face',maps=maps)
+    mat.pop('render')
     if report is not None:
         report[mid] = dict(parent=mat['parent'],mode=mode,textures=selected,
                            lineage=mat['lineage'],family=mat['family'],embedded=False,effect=mat['effect'],
